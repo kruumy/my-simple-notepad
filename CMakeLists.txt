@@ -46,8 +46,8 @@ target_include_directories(imgui PUBLIC "${IMGUI_DIR}" "${IMGUI_DIR}/backends")
 target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_USE_WCHAR32 UNICODE _UNICODE)
 target_link_libraries(${PROJECT_NAME} PRIVATE imgui)
 
-# unit tests: `cmake -B build && cmake --build build --config Release && ctest --test-dir build -C Release`
-option(BUILD_TESTS "Build the unit tests" ON)
+# unit tests (off by default): `cmake -B build -DBUILD_TESTS=ON && cmake --build build --config Release && ctest --test-dir build -C Release`
+option(BUILD_TESTS "Build the unit tests" OFF)
 if(BUILD_TESTS)
     enable_testing()
     add_executable(simple_notepad_tests
