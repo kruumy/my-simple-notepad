@@ -1341,7 +1341,8 @@ namespace simple_notepad
 
     void app::go_to_line()
     {
-        if (still_opening())
+        // not on top of another modal
+        if (still_opening() || pending_ != action::none || reload_prompt_ || save_warning_ || goto_open_)
         {
             return;
         }
@@ -1367,9 +1368,11 @@ namespace simple_notepad
             }
             ImGui::SetNextItemWidth(240 * dpi_scale_);
             const bool entered = ImGui::InputText("##line", &goto_text_,
-                                                  ImGuiInputTextFlags_CharsDecimal |
+                                                  ImGuiInputTextFlags_CallbackCharFilter |
                                                       ImGuiInputTextFlags_EnterReturnsTrue |
-                                                      ImGuiInputTextFlags_AutoSelectAll);
+                                                      ImGuiInputTextFlags_AutoSelectAll,
+                                                  [](ImGuiInputTextCallbackData* data) -> int
+                                                  { return data->EventChar >= '0' && data->EventChar <= '9' ? 0 : 1; });
             ImGui::Dummy(ImVec2(0, 6) * dpi_scale_);
 
             const ImVec2 button(114 * dpi_scale_, 0);
