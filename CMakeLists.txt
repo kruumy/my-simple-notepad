@@ -6,6 +6,9 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+if(MSVC)
+    add_compile_options(/utf-8) # sources hold UTF-8 literals such as the replacement character in text_file.cpp
+endif()
 
 add_executable(${PROJECT_NAME} WIN32
     "src/main.cpp"
