@@ -111,6 +111,10 @@ namespace simple_notepad
         std::string find_text_;
         std::string replace_text_;
 
+        // go to line
+        bool goto_open_ = false;
+        std::string goto_text_;
+
         // feedback
         std::string toast_;
         double toast_time_ = -10.0;
@@ -142,6 +146,8 @@ namespace simple_notepad
         void draw_unsaved_modal();
         void draw_reload_modal();
         void draw_save_warning();
+        void draw_goto_modal();
+        void go_to_line();
         void handle_shortcuts();
 
         void request(action next);

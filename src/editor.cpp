@@ -209,6 +209,15 @@ namespace simple_notepad
         caret_moved_ = ImGui::GetTime();
     }
 
+    void editor::go_to_line(int line)
+    {
+        const int target = std::clamp(line, 1, line_count_) - 1;
+        // rows are ordered by line, so the first row of the target line is a partition point
+        const size_t row_index = rows_.partition_point([&](const row& r) { return r.line < target; });
+        const int pos = rows_[std::min(row_index, rows_.size() - 1)].start;
+        select(pos, pos);
+    }
+
     void editor::focus()
     {
         focus_request_ = true;

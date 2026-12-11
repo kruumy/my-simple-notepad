@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <commdlg.h>
@@ -585,6 +586,7 @@ namespace simple_notepad
         draw_status_bar();
         draw_unsaved_modal();
         draw_reload_modal();
+        draw_goto_modal();
         draw_save_warning();
 
         ImGui::End();
@@ -690,6 +692,10 @@ namespace simple_notepad
             find_open_ = find_focus_ = true;
             show_replace_ = open_replace;
         }
+        if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_G, global))
+        {
+            go_to_line();
+        }
         if (ImGui::Shortcut(ImGuiKey_F3, global))
         {
             find_next(false);
@@ -786,6 +792,11 @@ namespace simple_notepad
                 if (ImGui::MenuItem("Find Previous", "Shift+F3"))
                 {
                     find_next(true);
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Go To Line...", "Ctrl+G"))
+                {
+                    go_to_line();
                 }
                 ImGui::EndMenu();
             }
@@ -1322,6 +1333,70 @@ namespace simple_notepad
                 else if (discard)
                 {
                     perform(next);
+                }
+            }
+        }
+        end_modal(shown);
+    }
+
+    void app::go_to_line()
+    {
+        if (still_opening())
+        {
+            return;
+        }
+        goto_text_ = std::to_string(editor_.line());
+        goto_open_ = true;
+    }
+
+    void app::draw_goto_modal()
+    {
+        if (!goto_open_)
+        {
+            return;
+        }
+        const bool shown = begin_modal("Go to line");
+        if (shown)
+        {
+            ImGui::Text("Go to line");
+            ImGui::TextDisabled("1 to %d", editor_.line_count());
+            ImGui::Dummy(ImVec2(0, 4) * dpi_scale_);
+            if (ImGui::IsWindowAppearing())
+            {
+                ImGui::SetKeyboardFocusHere();
+            }
+            ImGui::SetNextItemWidth(240 * dpi_scale_);
+            const bool entered = ImGui::InputText("##line", &goto_text_,
+                                                  ImGuiInputTextFlags_CharsDecimal |
+                                                      ImGuiInputTextFlags_EnterReturnsTrue |
+                                                      ImGuiInputTextFlags_AutoSelectAll);
+            ImGui::Dummy(ImVec2(0, 6) * dpi_scale_);
+
+            const ImVec2 button(114 * dpi_scale_, 0);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyle().Colors[ImGuiCol_HeaderActive]);
+            const bool go = ImGui::Button("Go", button) || entered;
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            const bool cancel = ImGui::Button("Cancel", button) || ImGui::IsKeyPressed(ImGuiKey_Escape);
+            if (go || cancel)
+            {
+                goto_open_ = false;
+                ImGui::CloseCurrentPopup();
+                if (go && !goto_text_.empty())
+                {
+                    int line = 0;
+                    const char* end = goto_text_.data() + goto_text_.size();
+                    const auto parsed = std::from_chars(goto_text_.data(), end, line);
+                    // too many digits to fit an int still means "past the end"
+                    if (parsed.ec == std::errc::result_out_of_range)
+                    {
+                        line = std::numeric_limits<int>::max();
+                    }
+                    if (parsed.ec == std::errc{} || parsed.ec == std::errc::result_out_of_range)
+                    {
+                        editor_.go_to_line(line);
+                        editor_.focus();
+                    }
                 }
             }
         }
