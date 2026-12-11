@@ -42,3 +42,19 @@ add_library(imgui STATIC
 target_include_directories(imgui PUBLIC "${IMGUI_DIR}" "${IMGUI_DIR}/backends")
 target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS IMGUI_USE_WCHAR32 UNICODE _UNICODE)
 target_link_libraries(${PROJECT_NAME} PRIVATE imgui)
+
+# unit tests: `cmake -B build && cmake --build build --config Release && ctest --test-dir build -C Release`
+option(BUILD_TESTS "Build the unit tests" ON)
+if(BUILD_TESTS)
+    enable_testing()
+    add_executable(simple_notepad_tests
+        "tests/test_main.cpp"
+        "tests/test_gap_buffer.cpp"
+        "tests/test_text_file.cpp"
+        "src/text_file.cpp"
+    )
+    target_include_directories(simple_notepad_tests PRIVATE src tests)
+    target_compile_definitions(simple_notepad_tests PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    set_target_properties(simple_notepad_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+    add_test(NAME unit_tests COMMAND simple_notepad_tests)
+endif()
