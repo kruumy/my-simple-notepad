@@ -55,6 +55,7 @@ namespace simple_notepad
         void replace_all(std::string text); // one undoable step
         void insert(std::string_view text);
         void select(int start, int end); // leaves focus where it is
+        void go_to_line(int line);       // 1-based, clamped; puts the caret at the line start
         void focus();
         void set_language(const syntax::language* lang); // nullptr for plain text
         void set_search(std::string_view needle, bool match_case);
