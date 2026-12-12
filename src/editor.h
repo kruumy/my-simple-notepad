@@ -193,7 +193,7 @@ namespace simple_notepad
         std::vector<fade> fades_;   // recently inserted byte ranges that are still fading in
         std::vector<fade> flashes_; // pasted, undone or redone ranges that light up briefly
         // the selection is drawn from these gliding ends, content space: low x, low row top, high x, high row top
-        std::array<float, 4> select_ends_{};
+        std::array<double, 4> select_ends_{};
         // drawn last frame, empty for none; a new selection not touching it grows from its anchor instead of gliding
         std::pair<int, int> last_selection_{0, 0};
         bool select_settled_ = true;
@@ -268,7 +268,8 @@ namespace simple_notepad
         {
             std::uint64_t revision;
             int first, last;
-            float offset, left, top, scale, max_x, block_h;
+            double offset;
+            float left, top, scale, max_x, block_h;
             std::uint32_t ink;
             bool operator==(const minimap_key&) const = default;
         };
@@ -282,10 +283,12 @@ namespace simple_notepad
         bool focused_ = false;
         bool focus_request_ = true;
         bool scroll_to_caret_ = false;
+        // vertical content-space positions are doubles: a float has whole-pixel gaps past 2^24 px, a few hundred
+        // thousand rows down, so rows deep in a big file would land unevenly
         float scroll_x_ = 0.0f;
-        float scroll_y_ = 0.0f;
+        double scroll_y_ = 0.0;
         float target_x_ = 0.0f;
-        float target_y_ = 0.0f;
+        double target_y_ = 0.0;
         float view_left_ = 0.0f; // screen x of the text view
         float view_width_ = 0.0f;
         float view_height_ = 0.0f;
@@ -301,7 +304,7 @@ namespace simple_notepad
         };
         std::array<caret_corner, 4> caret_corners_{}; // in CARET_CORNERS order
         float caret_x_ = 0.0f;                        // target, content space
-        float caret_y_ = 0.0f;
+        double caret_y_ = 0.0;
         bool caret_settled_ = true;
         double caret_moved_ = 0.0;
 
@@ -346,9 +349,9 @@ namespace simple_notepad
         [[nodiscard]] std::string indent_unit(std::string_view line) const; // the line's own style, else the file's
 
         void handle_keyboard();
-        void handle_mouse(float origin_x, float origin_y, bool hovered);
-        void draw_text(float origin_x, float origin_y);
-        void draw_gutter(float x, float width, float origin_y);
+        void handle_mouse(float origin_x, double origin_y, bool hovered);
+        void draw_text(float origin_x, double origin_y);
+        void draw_gutter(float x, float width, double origin_y);
         void draw_minimap(float x, float width);
     };
 } // namespace simple_notepad
