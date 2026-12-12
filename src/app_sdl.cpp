@@ -25,7 +25,42 @@ namespace simple_notepad
     constexpr bool CUSTOM_FRAME = true;
     constexpr SDL_Keymod ZOOM_MOD = SDL_KMOD_CTRL;
 #endif
-    constexpr float RESIZE_BORDER = 6.0f; // unscaled; the edge of a self-drawn frame that resizes the window
+    constexpr float RESIZE_BORDER = 3.0f; // unscaled; the edge of a self-drawn frame that resizes the window
+
+    // workers outlive the loop, as they are detached; once SDL is gone their wake-ups must not touch it
+    struct sdl_lifetime
+    {
+        std::mutex lock;
+        bool alive = false;
+    };
+
+    static sdl_lifetime& sdl_state()
+    {
+        static sdl_lifetime state;
+        return state;
+    }
+
+    static void push_wake()
+    {
+        sdl_lifetime& state = sdl_state();
+        const std::scoped_lock guard(state.lock);
+        if (state.alive)
+        {
+            SDL_Event event{};
+            event.type = SDL_EVENT_USER;
+            SDL_PushEvent(&event);
+        }
+    }
+
+    static void quit_sdl()
+    {
+        {
+            sdl_lifetime& state = sdl_state();
+            const std::scoped_lock guard(state.lock);
+            state.alive = false;
+        }
+        SDL_Quit();
+    }
 
     // static members of a friend, so SDL's c callbacks can reach the app's private members
     struct sdl_callbacks
@@ -61,6 +96,11 @@ namespace simple_notepad
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Simple Notepad", SDL_GetError(), nullptr);
             return 1;
         }
+        {
+            sdl_lifetime& state = sdl_state();
+            const std::scoped_lock guard(state.lock);
+            state.alive = true;
+        }
         load_settings();
 
         SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
@@ -72,7 +112,7 @@ namespace simple_notepad
         if (window_ == nullptr)
         {
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Simple Notepad", "Could not create the window.", nullptr);
-            SDL_Quit();
+            quit_sdl();
             return 1;
         }
         // sizes are in window units, which are pixels on x11 and points on macos and wayland
@@ -110,7 +150,7 @@ namespace simple_notepad
                 SDL_DestroyGPUDevice(gpu_);
             }
             SDL_DestroyWindow(window_);
-            SDL_Quit();
+            quit_sdl();
             return 1;
         }
         // like the windows build's frame latency of one: input shows up in the very next frame shown
@@ -186,7 +226,7 @@ namespace simple_notepad
         SDL_ReleaseWindowFromGPUDevice(gpu_, window_);
         SDL_DestroyGPUDevice(gpu_);
         SDL_DestroyWindow(window_);
-        SDL_Quit();
+        quit_sdl();
         return 0;
     }
 
@@ -246,9 +286,13 @@ namespace simple_notepad
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             focused_ = false;
             break;
-        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
-            set_dpi(ui_scale());
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
+            const float scale = ui_scale();
+            set_dpi(scale);
+            SDL_SetWindowMinimumSize(window_, static_cast<int>(MIN_WINDOW_WIDTH * scale),
+                                     static_cast<int>(MIN_WINDOW_HEIGHT * scale));
             break;
+        }
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         case SDL_EVENT_WINDOW_EXPOSED:
             presented_.clear(); // the swapchain's images may no longer hold the last frame
@@ -396,7 +440,8 @@ namespace simple_notepad
                 const std::string ext = path.extension().string();
                 if (ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".TTF" || ext == ".OTF")
                 {
-                    found = {.path = path, .index = index};
+                    // the upper bits name a variable font's instance, which imgui can't pick; the face is below
+                    found = {.path = path, .index = index & 0xFFFF};
                 }
             }
             if (font != nullptr)
@@ -417,11 +462,7 @@ namespace simple_notepad
 
     std::function<void()> app::waker() const
     {
-        return [] {
-            SDL_Event event{};
-            event.type = SDL_EVENT_USER;
-            SDL_PushEvent(&event);
-        };
+        return push_wake;
     }
 
     bool app::custom_frame() const
@@ -471,21 +512,24 @@ namespace simple_notepad
             std::mutex lock;
             std::atomic<bool> done = false;
             std::optional<std::filesystem::path> path;
+            std::string error; // set when no dialog could be shown at all
         } result;
         const auto callback = [](void* data, const char* const* files, int) {
             auto* out = static_cast<answer*>(data);
             {
                 const std::scoped_lock guard(out->lock);
-                if (files != nullptr && files[0] != nullptr)
+                if (files == nullptr)
+                {
+                    out->error = SDL_GetError();
+                }
+                else if (files[0] != nullptr)
                 {
                     const std::string_view utf8 = files[0];
                     out->path = std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
                 }
             }
             out->done = true;
-            SDL_Event wake{};
-            wake.type = SDL_EVENT_USER;
-            SDL_PushEvent(&wake);
+            push_wake();
         };
         static constexpr std::array<SDL_DialogFileFilter, 2> filters{{
             {.name = "Text Documents (*.txt)", .pattern = "txt"},
@@ -502,14 +546,49 @@ namespace simple_notepad
             SDL_ShowOpenFileDialog(callback, &result, window_, filters.data(), static_cast<int>(filters.size()), start,
                                    false);
         }
+        // the dialog owns input meanwhile: presses meant for us are dropped, but releases, focus and window changes
+        // still reach the app so nothing is left held or stale, and a close is acted on once the dialog is done
+        bool quit = false;
         while (!result.done)
         {
-            // input belongs to the dialog meanwhile; ours is dropped
             SDL_Event event;
-            SDL_WaitEventTimeout(&event, 50);
+            if (!SDL_WaitEventTimeout(&event, 50))
+            {
+                continue;
+            }
+            switch (event.type)
+            {
+            case SDL_EVENT_QUIT:
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                quit = true;
+                break;
+            case SDL_EVENT_KEY_DOWN:
+            case SDL_EVENT_TEXT_INPUT:
+            case SDL_EVENT_TEXT_EDITING:
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_WHEEL:
+            case SDL_EVENT_DROP_BEGIN:
+            case SDL_EVENT_DROP_FILE:
+            case SDL_EVENT_DROP_TEXT:
+            case SDL_EVENT_DROP_COMPLETE:
+                break;
+            default:
+                handle_event(event);
+                break;
+            }
+        }
+        if (quit)
+        {
+            SDL_Event event{};
+            event.type = SDL_EVENT_QUIT;
+            SDL_PushEvent(&event);
         }
         frames_ = 2;
         const std::scoped_lock guard(result.lock);
+        if (!result.error.empty())
+        {
+            message_box("Simple Notepad", "Could not show the file dialog.\n\n" + result.error, true);
+        }
         return result.path;
     }
 

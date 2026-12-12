@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(simple_notepad LANGUAGES CXX)
+project(simple_notepad LANGUAGES C CXX) # c for SDL3, which is linked in statically
+if(APPLE)
+    enable_language(OBJC) # SDL3's cocoa and metal code
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,6 +34,7 @@ elseif(APPLE)
         OUTPUT_NAME "Simple Notepad"
         MACOSX_BUNDLE_BUNDLE_NAME "Simple Notepad"
         MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.kruumy.simple_notepad"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/res/Info.plist.in" # cmake's own, plus retina rendering
     )
 else()
     add_executable(${PROJECT_NAME} ${APP_SOURCES} "src/app_sdl.cpp")
@@ -103,7 +107,9 @@ if(BUILD_TESTS)
         "tests/test_main.cpp"
         "tests/test_gap_buffer.cpp"
         "tests/test_text_file.cpp"
+        "tests/test_syntax.cpp"
         "src/text_file.cpp"
+        "src/syntax.cpp"
     )
     target_include_directories(simple_notepad_tests PRIVATE src tests)
     target_link_libraries(simple_notepad_tests PRIVATE simdutf::simdutf)
