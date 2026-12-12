@@ -1,14 +1,15 @@
-<p align="center">
-  <img src="res/icon.svg" width="128" alt="">
-</p>
-
-<h1 align="center">my simple notepad</h1>
-
-<p align="center">my personal, fast, and opinionated notepad app.</p>
-
-<p align="center">
-  <img src="docs/demo.gif" alt="Opening a C++ file, searching for a word, jumping to a line, zooming and typing">
-</p>
+<table>
+  <tr>
+    <td align="center" width="40%">
+      <img src="res/icon.svg" width="112" alt="">
+      <h1>my simple notepad</h1>
+      <p>my personal, fast, and opinionated notepad app.</p>
+    </td>
+    <td align="center" width="60%">
+      <img src="docs/demo.webp" width="480" alt="Opening a 100 MB JSON file, scrolling through all 6.6 million lines, searching, jumping to line 5,000,000, editing and zooming">
+    </td>
+  </tr>
+</table>
 
 | Platform | Supported | Window | Graphics |
 | --- | :---: | --- | --- |
