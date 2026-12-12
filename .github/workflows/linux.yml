@@ -18,14 +18,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
             libxfixes-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
-            libdbus-1-dev libfontconfig-dev
+            libdbus-1-dev libfontconfig-dev desktop-file-utils appstream
       - name: Configure
         run: cmake -B build -DBUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package
+        run: |
+          DESTDIR="$PWD/pkg" cmake --install build --prefix /usr
+          desktop-file-validate pkg/usr/share/applications/*.desktop
+          appstreamcli validate --no-net pkg/usr/share/metainfo/*.metainfo.xml
+          # files only, owned by root: extracting into / then never changes who owns /usr and its folders
+          (cd pkg && find usr -type f | sort | tar -czf ../simple_notepad-linux-x86_64.tar.gz --owner=0 --group=0 --numeric-owner -T -)
+          tar -tzf simple_notepad-linux-x86_64.tar.gz
+      # unpack into / (or ~/.local, dropping the usr/ level) for the binary, menu entry, icons and "open with"
       - uses: actions/upload-artifact@v7
         with:
           name: simple_notepad-linux
-          path: build/Release/simple_notepad
+          path: simple_notepad-linux-x86_64.tar.gz

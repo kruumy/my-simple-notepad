@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kruumy.simple_notepad</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>Simple Notepad</name>
+  <summary>A quick, simple text editor</summary>
+  <developer id="io.github.kruumy">
+    <name>kruumy</name>
+  </developer>
+  <description>
+    <p>
+      A fast notepad with syntax highlighting, find and replace, a minimap, word wrap and support for UTF-8,
+      UTF-16 and ANSI files with Windows or Unix line endings.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.kruumy.simple_notepad.desktop</launchable>
+  <url type="homepage">https://github.com/kruumy/my-simple-notepad</url>
+  <provides>
+    <binary>simple_notepad</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+    <category>TextEditor</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@PROJECT_VERSION@" date="@APP_RELEASE_DATE@"/>
+  </releases>
+</component>
