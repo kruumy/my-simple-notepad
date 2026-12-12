@@ -1562,7 +1562,10 @@ namespace simple_notepad
         view_height_ = window->InnerRect.GetHeight();
 
         // a scrollbar drag moved the view: follow it instead of animating back
-        if (window->Scroll.y != sent_scroll_y)
+        // imgui rounds what it was sent to a whole pixel and clamps it to its float content size, which can fall up
+        // to a float step short of the double one, so only a bigger difference is the user's
+        const float float_step = std::nextafter(sent_scroll_y, std::numeric_limits<float>::infinity()) - sent_scroll_y;
+        if (std::abs(window->Scroll.y - sent_scroll_y) > std::max(1.0f, 2.0f * float_step))
         {
             scroll_y_ = target_y_ = window->Scroll.y;
         }
@@ -1571,7 +1574,8 @@ namespace simple_notepad
             scroll_x_ = target_x_ = window->Scroll.x;
         }
         const float origin_x = window->Pos.x - window->Scroll.x + pad;
-        const double origin_y = static_cast<double>(window->Pos.y) - scroll_y_ + pad;
+        // whole-pixel scroll, as imgui's own was, so highlights and the caret line up with the glyphs and stay sharp
+        const double origin_y = static_cast<double>(window->Pos.y) - std::round(scroll_y_) + pad;
 
         const bool hovered = ImGui::IsWindowHovered();
         if (hovered && !io.KeyCtrl)
@@ -1666,7 +1670,7 @@ namespace simple_notepad
         {
             // matches as ticks on the scrollbar, placed by row like the minimap
             const ImRect bar = ImGui::GetWindowScrollbarRect(window, ImGuiAxis_Y);
-            const float content_h = content_size().y;
+            const double content_h = content_height();
             const float tick_h = std::max(2.0f, std::round(2.0f * dpi_));
             // the rows only change with the text, layout or match lists, not every animation frame
             if (mark_rows_key_ != std::pair{revision_, marks_revision_})
@@ -1689,8 +1693,8 @@ namespace simple_notepad
                 // raw loop: rows landing on the same pixel row draw once
                 for (const int r : rows)
                 {
-                    const float row_y = (static_cast<float>(r) * line_height_) + pad;
-                    const float y = std::floor(bar.Min.y + (row_y / content_h * bar.GetHeight()));
+                    const double row_y = (static_cast<double>(r) * line_height_) + pad;
+                    const auto y = static_cast<float>(std::floor(bar.Min.y + (row_y / content_h * bar.GetHeight())));
                     if (y > drawn)
                     {
                         text_dl->AddRectFilled({bar.Min.x + (2.0f * dpi_), y}, {bar.Max.x - (2.0f * dpi_), y + tick_h},
