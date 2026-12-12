@@ -464,9 +464,17 @@ namespace simple_notepad
         ShowWindow(hwnd_, is_maximized() ? SW_RESTORE : SW_MAXIMIZE);
     }
 
+    // lenient: invalid bytes (such as an error message in the ansi code page) become U+FFFD instead of throwing
     static std::wstring to_wide(const std::string& utf8)
     {
-        return std::filesystem::path(std::u8string(utf8.begin(), utf8.end())).wstring();
+        if (utf8.empty())
+        {
+            return {};
+        }
+        const int len = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+        std::wstring out(static_cast<size_t>(std::max(len, 0)), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), len);
+        return out;
     }
 
     void app::set_window_title(const std::string& title)

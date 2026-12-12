@@ -261,9 +261,13 @@ namespace simple_notepad
             find_cycling_ = false;
             break;
         case SDL_EVENT_MOUSE_WHEEL:
-            if ((SDL_GetModState() & ZOOM_MOD) != 0 && event.wheel.y != 0.0f)
+            if ((SDL_GetModState() & ZOOM_MOD) != 0)
             {
-                set_zoom(settings_.zoom + (event.wheel.y > 0.0f ? 0.1f : -0.1f));
+                // one step per whole wheel tick: trackpads and high-resolution wheels send many small fractions
+                if (event.wheel.integer_y != 0)
+                {
+                    set_zoom(settings_.zoom + (event.wheel.integer_y > 0 ? 0.1f : -0.1f));
+                }
                 return;
             }
             break;
@@ -364,6 +368,11 @@ namespace simple_notepad
     void app::present()
     {
         ImDrawData* draw_data = ImGui::GetDrawData();
+        if (draw_data->DisplaySize.x <= 0.0f || draw_data->DisplaySize.y <= 0.0f)
+        {
+            presented_.clear(); // nothing to show; an acquired image would be presented undrawn
+            return;
+        }
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(gpu_);
         if (commands == nullptr)
         {
@@ -372,8 +381,7 @@ namespace simple_notepad
         }
         // waits until the gpu can take another frame, like the windows build's latency waitable
         SDL_GPUTexture* target = nullptr;
-        if (!SDL_WaitAndAcquireGPUSwapchainTexture(commands, window_, &target, nullptr, nullptr) || target == nullptr ||
-            draw_data->DisplaySize.x <= 0.0f || draw_data->DisplaySize.y <= 0.0f)
+        if (!SDL_WaitAndAcquireGPUSwapchainTexture(commands, window_, &target, nullptr, nullptr) || target == nullptr)
         {
             presented_.clear(); // nothing reached the screen
             SDL_SubmitGPUCommandBuffer(commands);
@@ -520,7 +528,8 @@ namespace simple_notepad
                 const std::scoped_lock guard(out->lock);
                 if (files == nullptr)
                 {
-                    out->error = SDL_GetError();
+                    const char* error = SDL_GetError();
+                    out->error = error != nullptr && *error != '\0' ? error : "The system's file dialog failed.";
                 }
                 else if (files[0] != nullptr)
                 {
@@ -535,8 +544,22 @@ namespace simple_notepad
             {.name = "Text Documents (*.txt)", .pattern = "txt"},
             {.name = "All Files", .pattern = "*"},
         }};
-        const std::string location = path_to_utf8(initial);
+        // a bare name such as "Untitled.txt" would resolve against the working directory, which is / for an app
+        // started from the macos finder; start in the home folder's Documents (or home) instead
+        std::filesystem::path start_path = initial;
+        if (!initial.empty() && initial.is_relative())
+        {
+            if (const char* home = std::getenv("HOME"); home != nullptr)
+            {
+                std::error_code ec;
+                const std::filesystem::path documents = std::filesystem::path(home) / "Documents";
+                start_path =
+                    (std::filesystem::is_directory(documents, ec) ? documents : std::filesystem::path(home)) / initial;
+            }
+        }
+        const std::string location = path_to_utf8(start_path);
         const char* start = location.empty() ? nullptr : location.c_str();
+        SDL_ClearError(); // so a failure reported without a message isn't paired with a stale one
         if (save)
         {
             SDL_ShowSaveFileDialog(callback, &result, window_, filters.data(), static_cast<int>(filters.size()), start);
