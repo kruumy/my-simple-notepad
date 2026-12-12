@@ -110,7 +110,7 @@ namespace simple_notepad
     }
 
     // how many bytes from the start are ascii
-    [[maybe_unused]] static size_t ascii_run(std::string_view bytes)
+    static size_t ascii_run(std::string_view bytes)
     {
         const simdutf::result r = simdutf::validate_ascii_with_errors(bytes.data(), bytes.size());
         return r.error == simdutf::error_code::SUCCESS ? bytes.size() : r.count;
@@ -168,42 +168,62 @@ namespace simple_notepad
     // ---------------------------------------------------------------- ansi
 
 #ifdef _WIN32
-    // the system code page, as notepad means it
-    static std::string ansi_to_utf8(std::string_view bytes)
+    static std::wstring to_wide(std::string_view bytes, UINT code_page)
     {
         if (bytes.empty())
         {
             return {};
         }
-        const int len = MultiByteToWideChar(CP_ACP, 0, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0);
+        const int len = MultiByteToWideChar(code_page, 0, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0);
         if (len == 0)
         {
             throw std::runtime_error("The text is too large to convert"); // an empty result would lose it
         }
-        std::wstring wide(static_cast<size_t>(len), L'\0');
-        MultiByteToWideChar(CP_ACP, 0, bytes.data(), static_cast<int>(bytes.size()), wide.data(), len);
-        return utf16_to_utf8({reinterpret_cast<const char*>(wide.data()), wide.size() * 2}, false);
+        std::wstring out(static_cast<size_t>(len), L'\0');
+        MultiByteToWideChar(code_page, 0, bytes.data(), static_cast<int>(bytes.size()), out.data(), len);
+        return out;
     }
 
-    static std::string utf8_to_ansi(std::string_view text)
+    static std::string from_wide(std::wstring_view wide, UINT code_page)
     {
-        const std::u16string units = utf8_to_utf16(text, false);
-        std::wstring wide(units.size(), L'\0');
-        std::memcpy(wide.data(), units.data(), units.size() * 2);
         if (wide.empty())
         {
             return {};
         }
-        const wchar_t* data = wide.data();
         const int len =
-            WideCharToMultiByte(CP_ACP, 0, data, static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+            WideCharToMultiByte(code_page, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
         if (len == 0)
         {
             throw std::runtime_error("The text is too large to convert"); // an empty result would lose it
         }
         std::string out(static_cast<size_t>(len), '\0');
-        WideCharToMultiByte(CP_ACP, 0, data, static_cast<int>(wide.size()), out.data(), len, nullptr, nullptr);
+        WideCharToMultiByte(code_page, 0, wide.data(), static_cast<int>(wide.size()), out.data(), len, nullptr,
+                            nullptr);
         return out;
+    }
+
+    // between code pages that all keep ascii as it is: a leading ascii run is copied as it is, which is most of a
+    // typical file, and only the rest goes through windows' converters
+    static std::string recode(std::string_view text, UINT from, UINT to)
+    {
+        const size_t run = ascii_run(text);
+        const std::string rest = from_wide(to_wide(text.substr(run), from), to);
+        std::string out;
+        out.reserve(run + rest.size());
+        out.append(text.substr(0, run)).append(rest);
+        return out;
+    }
+
+    // the system code page, as notepad means it
+    static std::string ansi_to_utf8(std::string_view bytes)
+    {
+        return recode(bytes, CP_ACP, CP_UTF8);
+    }
+
+    // characters the code page lacks become its default character; malformed utf-8 becomes U+FFFD first
+    static std::string utf8_to_ansi(std::string_view text)
+    {
+        return recode(text, CP_UTF8, CP_ACP);
     }
 #else
     // no system code page to speak of here, so windows-1252, which is what most such files are.
