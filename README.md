@@ -1,45 +1,16 @@
-<table border="0">
-  <tr>
-    <td valign="middle">
-      <img src="res/icon.svg" width="96" alt=""><br>
-      <h1>my simple notepad</h1>
-      <p>my personal, fast, and opinionated notepad app.</p>
-      <table>
-        <thead>
-          <tr>
-            <th>Platform</th>
-            <th>Supported</th>
-            <th>Window</th>
-            <th>Graphics</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>Windows</td>
-            <td align="center">✅</td>
-            <td>Win32</td>
-            <td>Direct3D 11</td>
-          </tr>
-          <tr>
-            <td>Linux</td>
-            <td align="center">✅</td>
-            <td>SDL3</td>
-            <td>Vulkan</td>
-          </tr>
-          <tr>
-            <td>macOS</td>
-            <td align="center">✅</td>
-            <td>SDL3</td>
-            <td>Metal</td>
-          </tr>
-        </tbody>
-      </table>
-    </td>
-    <td align="right" valign="middle">
-      <img src="docs/demo.webp" width="560" alt="Demo of opening and editing a large JSON file">
-    </td>
-  </tr>
-</table>
+<img src="docs/demo.webp" align="right" width="52%" alt="Opening a 100 MB JSON file, scrolling through all 6.6 million lines, searching, jumping to line 5,000,000, editing and zooming">
+
+<img src="res/icon.svg" width="80" alt="">
+
+<h1>my simple notepad</h1>
+
+my personal, fast, and opinionated notepad app.
+
+<img src="docs/badges/windows.svg" alt="Windows: Win32 and Direct3D 11"><br>
+<img src="docs/badges/linux.svg" alt="Linux: SDL3 and Vulkan"><br>
+<img src="docs/badges/macos.svg" alt="macOS: SDL3 and Metal">
+
+<br clear="right">
 
 ## Download
 
