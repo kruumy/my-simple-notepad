@@ -1,15 +1,12 @@
-<table>
-  <tr>
-    <td align="center" width="40%">
-      <img src="res/icon.svg" width="112" alt="">
-      <h1>my simple notepad</h1>
-      <p>my personal, fast, and opinionated notepad app.</p>
-    </td>
-    <td align="center" width="60%">
-      <img src="docs/demo.webp" width="480" alt="Opening a 100 MB JSON file, scrolling through all 6.6 million lines, searching, jumping to line 5,000,000, editing and zooming">
-    </td>
-  </tr>
-</table>
+<img src="docs/demo.webp" align="right" width="58%" alt="Opening a 100 MB JSON file, scrolling through all 6.6 million lines, searching, jumping to line 5,000,000, editing and zooming">
+
+<img src="res/icon.svg" width="96" alt="">
+
+# my simple notepad
+
+my personal, fast, and opinionated notepad app.
+
+<br clear="right">
 
 | Platform | Supported | Window | Graphics |
 | --- | :---: | --- | --- |
