@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="250" height="28" viewBox="0 0 250 28" role="img" aria-label="Windows: Win32 · Direct3D 11">
+  <title>Windows: Win32 · Direct3D 11</title>
+  <clipPath id="r"><rect width="250" height="28" rx="7"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="250" height="28" fill="#0078d4"/>
+    <rect width="102" height="28" fill="#1f1f1f"/>
+  </g>
+  <circle cx="15" cy="14" r="7" fill="#2ea043"/>
+  <path d="M11.6 14.2l2.3 2.3 4.3-4.6" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#fff">
+    <text x="30" y="18.5" font-weight="600" textLength="58.5" lengthAdjust="spacingAndGlyphs">Windows</text>
+    <text x="116" y="18.5" font-weight="500" textLength="120.0" lengthAdjust="spacingAndGlyphs">Win32 · Direct3D 11</text>
+  </g>
+</svg>
