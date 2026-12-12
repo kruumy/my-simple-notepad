@@ -5,6 +5,9 @@
 #include <iterator>
 #include <random>
 #include <string>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 using namespace simple_notepad;
 namespace fs = std::filesystem;
@@ -273,6 +276,20 @@ TEST("text_file: utf-16 unpaired surrogate shows a replacement character")
                     "A");
 }
 
+TEST("text_file: a malformed sequence saves as one replacement character")
+{
+    // a cut-off three-byte sequence, as a utf-8 bom file's body may hold, then 'A'
+    CHECK(save_bytes("subpart",
+                     "\xE2\x82"
+                     "A",
+                     text_encoding::utf16_le, false) == std::string("\xFF\xFE\xFD\xFF"
+                                                                    "A\0",
+                                                                    6));
+    // a stray continuation byte and a surrogate's lead are each their own
+    CHECK(save_bytes("stray", "\x80\xED\xA0", text_encoding::utf16_le, false) ==
+          std::string("\xFF\xFE\xFD\xFF\xFD\xFF\xFD\xFF", 8));
+}
+
 TEST("text_file: save utf-16 surrogate pair")
 {
     CHECK(save_bytes("spair", "\xF0\x9F\x98\x80", text_encoding::utf16_le, false) ==
@@ -296,5 +313,39 @@ TEST("text_file: save keeps the file's permissions")
     fs::permissions(f.path, fs::perms::owner_all | fs::perms::group_read);
     text_file::save(f.path, {"#!/bin/sh\necho hi\n", {}}, text_encoding::utf8, false);
     CHECK((fs::status(f.path).permissions() & fs::perms::all) == (fs::perms::owner_all | fs::perms::group_read));
+}
+
+TEST("text_file: save through a link writes the file it points to")
+{
+    const temp_file f("link");
+    f.write("old");
+    const fs::path link = f.dir / "link.txt";
+    fs::create_symlink(f.path, link);
+    text_file::save(link, {"new", {}}, text_encoding::utf8, false);
+    CHECK(fs::is_symlink(link));
+    CHECK(f.read() == "new");
+}
+
+TEST("text_file: save refuses a read-only file")
+{
+    if (::geteuid() == 0)
+    {
+        return; // root may write anything
+    }
+    const temp_file f("readonly");
+    f.write("old");
+    fs::permissions(f.path, fs::perms::owner_read);
+    bool threw = false;
+    try
+    {
+        text_file::save(f.path, {"new", {}}, text_encoding::utf8, false);
+    }
+    catch (const std::exception&)
+    {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK(f.read() == "old");
+    fs::permissions(f.path, fs::perms::owner_all);
 }
 #endif

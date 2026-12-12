@@ -3,6 +3,7 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <cstdio>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -47,57 +48,57 @@ namespace simple_notepad
         }
     }
 
-    // decodes one code point at at and moves past it; a malformed sequence yields none and skips one byte
+    // decodes one code point at at and moves past it. a malformed sequence yields none and skips its maximal
+    // subpart (the lead and the continuation bytes that still fit), so it becomes one replacement character, as
+    // windows and browsers do
     static std::optional<char32_t> next_utf8(std::string_view s, size_t& at)
     {
-        const auto byte = [&](size_t i) { return static_cast<unsigned char>(s[i]); };
-        const unsigned char lead = byte(at);
+        const auto lead = static_cast<unsigned char>(s[at++]);
         if (lead < 0x80)
         {
-            ++at;
             return lead;
         }
         size_t extra = 0;
         char32_t c = 0;
-        char32_t min = 0;
-        if ((lead & 0xE0) == 0xC0)
+        // the second byte's range rules out overlong forms, utf-16 surrogates and values past U+10FFFF
+        unsigned char low = 0x80;
+        unsigned char high = 0xBF;
+        if (lead >= 0xC2 && lead <= 0xDF)
         {
-            extra = 1, c = lead & 0x1F, min = 0x80;
+            extra = 1, c = lead & 0x1F;
         }
-        else if ((lead & 0xF0) == 0xE0)
+        else if (lead >= 0xE0 && lead <= 0xEF)
         {
-            extra = 2, c = lead & 0x0F, min = 0x800;
+            extra = 2, c = lead & 0x0F;
+            low = lead == 0xE0 ? 0xA0 : 0x80;
+            high = lead == 0xED ? 0x9F : 0xBF;
         }
-        else if ((lead & 0xF8) == 0xF0)
+        else if (lead >= 0xF0 && lead <= 0xF4)
         {
-            extra = 3, c = lead & 0x07, min = 0x10000;
+            extra = 3, c = lead & 0x07;
+            low = lead == 0xF0 ? 0x90 : 0x80;
+            high = lead == 0xF4 ? 0x8F : 0xBF;
         }
         else
         {
-            ++at;
-            return std::nullopt;
+            return std::nullopt; // a stray continuation byte or a byte that never starts a sequence
         }
-        if (at + extra >= s.size())
+        for (size_t i = 0; i < extra; ++i)
         {
-            ++at;
-            return std::nullopt; // cut off by the end of the text
-        }
-        for (size_t i = 1; i <= extra; ++i)
-        {
-            if ((byte(at + i) & 0xC0) != 0x80)
+            if (at >= s.size())
             {
-                ++at;
-                return std::nullopt;
+                return std::nullopt; // cut off by the end of the text
             }
-            c = (c << 6) | (byte(at + i) & 0x3F);
-        }
-        // overlong forms, utf-16 surrogates and values past unicode are all invalid
-        if (c < min || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF))
-        {
+            const auto next = static_cast<unsigned char>(s[at]);
+            if (next < low || next > high)
+            {
+                return std::nullopt; // the bytes so far are skipped; this one starts afresh
+            }
+            c = (c << 6) | (next & 0x3F);
             ++at;
-            return std::nullopt;
+            low = 0x80;
+            high = 0xBF;
         }
-        at += extra + 1;
         return c;
     }
 
@@ -106,6 +107,13 @@ namespace simple_notepad
     static bool is_valid_utf8(std::string_view bytes)
     {
         return simdutf::validate_utf8(bytes.data(), bytes.size());
+    }
+
+    // how many bytes from the start are ascii
+    [[maybe_unused]] static size_t ascii_run(std::string_view bytes)
+    {
+        const simdutf::result r = simdutf::validate_ascii_with_errors(bytes.data(), bytes.size());
+        return r.error == simdutf::error_code::SUCCESS ? bytes.size() : r.count;
     }
 
     // utf-16 bytes in the given order to utf-8; an unpaired surrogate becomes the replacement character
@@ -138,8 +146,8 @@ namespace simple_notepad
         return out;
     }
 
-    // utf-8 to utf-16 bytes in the given order; malformed bytes become the replacement character
-    static std::string utf8_to_utf16_bytes(std::string_view text, bool big_endian)
+    // utf-8 to utf-16 units whose bytes are in the given order; malformed bytes become the replacement character
+    static std::u16string utf8_to_utf16(std::string_view text, bool big_endian)
     {
         std::string repaired;
         if (!is_valid_utf8(text))
@@ -154,7 +162,7 @@ namespace simple_notepad
         std::u16string units(simdutf::utf16_length_from_utf8(text.data(), text.size()), u'\0');
         units.resize(big_endian ? simdutf::convert_valid_utf8_to_utf16be(text.data(), text.size(), units.data())
                                 : simdutf::convert_valid_utf8_to_utf16le(text.data(), text.size(), units.data()));
-        return {reinterpret_cast<const char*>(units.data()), units.size() * 2};
+        return units;
     }
 
     // ---------------------------------------------------------------- ansi
@@ -179,9 +187,9 @@ namespace simple_notepad
 
     static std::string utf8_to_ansi(std::string_view text)
     {
-        const std::string units = utf8_to_utf16_bytes(text, false);
-        std::wstring wide(units.size() / 2, L'\0');
-        std::memcpy(wide.data(), units.data(), units.size());
+        const std::u16string units = utf8_to_utf16(text, false);
+        std::wstring wide(units.size(), L'\0');
+        std::memcpy(wide.data(), units.data(), units.size() * 2);
         if (wide.empty())
         {
             return {};
@@ -210,10 +218,16 @@ namespace simple_notepad
     {
         std::string out;
         out.reserve(bytes.size() + (bytes.size() / 8));
-        for (const char ch : bytes)
+        for (size_t at = 0; at < bytes.size();) // raw loop: ascii runs are copied whole
         {
-            const auto b = static_cast<unsigned char>(ch);
-            append_utf8(out, b >= 0x80 && b < 0xA0 ? CP1252_HIGH[b - 0x80] : b);
+            const size_t run = ascii_run(bytes.substr(at));
+            out.append(bytes.substr(at, run));
+            at += run;
+            if (at < bytes.size())
+            {
+                const auto b = static_cast<unsigned char>(bytes[at++]);
+                append_utf8(out, b < 0xA0 ? CP1252_HIGH[b - 0x80] : b);
+            }
         }
         return out;
     }
@@ -222,15 +236,22 @@ namespace simple_notepad
     {
         std::string out;
         out.reserve(text.size());
-        for (size_t at = 0; at < text.size();) // raw loop: next_utf8 advances at
+        for (size_t at = 0; at < text.size();) // raw loop: ascii runs are copied whole, next_utf8 advances at
         {
+            const size_t run = ascii_run(text.substr(at));
+            out.append(text.substr(at, run));
+            at += run;
+            if (at == text.size())
+            {
+                break;
+            }
             const char32_t c = next_utf8(text, at).value_or(REPLACEMENT);
             if (c < 0x80 || (c >= 0xA0 && c <= 0xFF))
             {
                 out += static_cast<char>(c);
                 continue;
             }
-            const auto* found = std::ranges::find(CP1252_HIGH, c);
+            const auto found = std::ranges::find(CP1252_HIGH, c);
             out += found != CP1252_HIGH.end() ? static_cast<char>(0x80 + (found - CP1252_HIGH.begin())) : '?';
         }
         return out;
@@ -244,9 +265,13 @@ namespace simple_notepad
 
     static std::runtime_error file_error(const char* what, const std::filesystem::path& path)
     {
-        const std::u8string name = path.filename().u8string();
-        return std::runtime_error(
-            std::format("{} \"{}\"", what, std::string_view(reinterpret_cast<const char*>(name.data()), name.size())));
+        // never u8string, which throws on a name that isn't valid unicode, as the error would then hide the real one
+#ifdef _WIN32
+        const std::string name = text_file::to_utf8(path.filename().wstring()); // lenient about lone surrogates
+#else
+        const std::string name = path.filename().string(); // the raw bytes
+#endif
+        return std::runtime_error(std::format("{} \"{}\"", what, name));
     }
 
 #ifdef _WIN32
@@ -471,13 +496,31 @@ namespace simple_notepad
 
         static bool swap_in(const std::filesystem::path& temp, const std::filesystem::path& path)
         {
-            // the new file takes the old one's permissions, so an executable script stays executable
             struct stat st{};
             if (::stat(path.c_str(), &st) == 0)
             {
+                // a read-only file stays unwritten, as windows refuses to replace one
+                if (::access(path.c_str(), W_OK) != 0)
+                {
+                    return false;
+                }
+                // the new file takes the old one's owner where allowed and its permissions, so an executable
+                // script stays executable; owner first, as chown can clear the setuid bits
+                [[maybe_unused]] const int owned = ::chown(temp.c_str(), st.st_uid, st.st_gid);
                 ::chmod(temp.c_str(), st.st_mode & 07777);
             }
-            return ::rename(temp.c_str(), path.c_str()) == 0;
+            if (::rename(temp.c_str(), path.c_str()) != 0)
+            {
+                return false;
+            }
+            // the rename itself is on disk only once its folder is
+            const std::filesystem::path parent = path.has_parent_path() ? path.parent_path() : ".";
+            const fd_closer dir(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            if (dir.fd >= 0)
+            {
+                ::fsync(dir.fd);
+            }
+            return true;
         }
 
       private:
@@ -527,7 +570,12 @@ namespace simple_notepad
 
         // new files default to crlf; existing files keep whatever they used
         file.crlf = file.text.find('\n') == std::string::npos || file.text.find("\r\n") != std::string::npos;
-        std::erase(file.text, '\r');
+        // most files have no '\r' at all, and finding that out is far quicker than a pass that removes them
+        if (const size_t cr = file.text.find('\r'); cr != std::string::npos)
+        {
+            file.text.erase(std::remove(file.text.begin() + static_cast<std::ptrdiff_t>(cr), file.text.end(), '\r'),
+                            file.text.end());
+        }
         return file;
     }
 
@@ -568,6 +616,7 @@ namespace simple_notepad
     {
         std::string_view prefix;
         std::string converted;
+        std::u16string units;
         switch (encoding)
         {
         case text_encoding::utf8:
@@ -583,16 +632,28 @@ namespace simple_notepad
         case text_encoding::utf16_le:
         case text_encoding::utf16_be: {
             const bool big_endian = encoding == text_encoding::utf16_be;
-            converted = utf8_to_utf16_bytes(joined_lines(body, crlf), big_endian);
+            // written straight from the units, as their bytes are already in file order
+            units = utf8_to_utf16(joined_lines(body, crlf), big_endian);
             prefix = big_endian ? "\xFE\xFF" : "\xFF\xFE";
-            body = {converted, {}};
+            body = {std::string_view(reinterpret_cast<const char*>(units.data()), units.size() * 2), {}};
             crlf = false; // already expanded
             break;
         }
         }
 
+        // a link stays a link: the file it points to is the one replaced
+        std::error_code ec;
+        std::filesystem::path target = path;
+        if (std::filesystem::is_symlink(path, ec))
+        {
+            if (std::filesystem::path real = std::filesystem::canonical(path, ec); !ec)
+            {
+                target = std::move(real);
+            }
+        }
+
         // write to a temp file first so a failed save never truncates the original
-        std::filesystem::path temp = path;
+        std::filesystem::path temp = target;
         temp += ".~tmp";
         replacement out(temp);
         if (!out.is_open())
@@ -616,13 +677,12 @@ namespace simple_notepad
             }
         }
         written = out.finish() && written;
-        std::error_code ec;
         if (!written)
         {
             std::filesystem::remove(temp, ec);
             throw file_error("Cannot write", path);
         }
-        if (!replacement::swap_in(temp, path))
+        if (!replacement::swap_in(temp, target))
         {
             std::filesystem::remove(temp, ec);
             throw file_error("Cannot replace", path);
