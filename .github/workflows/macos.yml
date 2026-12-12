@@ -25,6 +25,8 @@ jobs:
           app="build/Release/Simple Notepad.app"
           plutil -lint "$app/Contents/Info.plist"
           test -f "$app/Contents/Resources/app.icns"
+          test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = "13.3"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" != ""
           lipo -info "$app/Contents/MacOS/Simple Notepad"
           lipo "$app/Contents/MacOS/Simple Notepad" -verify_arch arm64 x86_64
       - name: Package

@@ -165,6 +165,7 @@ namespace simple_notepad
         void resize(UINT width, UINT height);
 #else
         friend struct sdl_callbacks;
+        std::optional<std::filesystem::path> deferred_drop_; // a file sent while a file dialog was open
         void handle_event(const SDL_Event& event);
         [[nodiscard]] int hit_test(float x, float y) const; // an SDL_HitTestResult
         [[nodiscard]] float ui_scale() const;

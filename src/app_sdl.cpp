@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <mutex>
 #include <system_error>
+#include <utility>
 #ifdef HAVE_APP_ICON_PNG
 #include "app_icon_png.h"
 #endif
@@ -199,6 +200,11 @@ namespace simple_notepad
                 handle_event(event);
             }
             poll_io();
+            if (deferred_drop_)
+            {
+                dropped_path_ = *std::exchange(deferred_drop_, std::nullopt);
+                request(action::open_dropped);
+            }
             if (!running_)
             {
                 break;
@@ -602,8 +608,15 @@ namespace simple_notepad
             case SDL_EVENT_TEXT_EDITING:
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_WHEEL:
-            case SDL_EVENT_DROP_BEGIN:
             case SDL_EVENT_DROP_FILE:
+                // also how macos delivers "open with" and dock drops; opened once the dialog is done
+                if (event.drop.data != nullptr)
+                {
+                    const std::string_view utf8 = event.drop.data;
+                    deferred_drop_ = std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+                }
+                break;
+            case SDL_EVENT_DROP_BEGIN:
             case SDL_EVENT_DROP_TEXT:
             case SDL_EVENT_DROP_COMPLETE:
                 break;

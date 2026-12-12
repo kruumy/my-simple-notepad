@@ -30,7 +30,8 @@ jobs:
           DESTDIR="$PWD/pkg" cmake --install build --prefix /usr
           desktop-file-validate pkg/usr/share/applications/*.desktop
           appstreamcli validate --no-net pkg/usr/share/metainfo/*.metainfo.xml
-          tar -czf simple_notepad-linux-x86_64.tar.gz -C pkg usr
+          # files only, owned by root: extracting into / then never changes who owns /usr and its folders
+          (cd pkg && find usr -type f | sort | tar -czf ../simple_notepad-linux-x86_64.tar.gz --owner=0 --group=0 --numeric-owner -T -)
           tar -tzf simple_notepad-linux-x86_64.tar.gz
       # unpack into / (or ~/.local, dropping the usr/ level) for the binary, menu entry, icons and "open with"
       - uses: actions/upload-artifact@v7
