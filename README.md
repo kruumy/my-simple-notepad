@@ -1,13 +1,8 @@
+<img src="res/icon.svg" width="68" align="left" alt="">
+
+# my simple notepad
+
 <img src="docs/demo.webp" align="right" width="52%" alt="Opening a 100 MB JSON file, scrolling through all 6.6 million lines, searching, jumping to line 5,000,000, editing and zooming">
-
-<p><img src="res/icon.svg" width="80" alt=""></p>
-
-<p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/title-dark.svg">
-    <img src="docs/title-light.svg" alt="my simple notepad">
-  </picture>
-</p>
 
 my personal, fast, and opinionated notepad app.
 
