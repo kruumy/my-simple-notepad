@@ -168,7 +168,8 @@ namespace simple_notepad
         undo_.clear();
         redo_.clear();
         caret_ = anchor_ = 0;
-        scroll_x_ = scroll_y_ = target_x_ = target_y_ = 0.0f;
+        scroll_x_ = target_x_ = 0.0f;
+        scroll_y_ = target_y_ = 0.0;
         layout_dirty_ = true;
         snap_caret_ = true;
         focus_request_ = true;
@@ -1180,12 +1181,12 @@ namespace simple_notepad
         else if (pressed(ImGuiKey_PageUp))
         {
             move_rows(-page);
-            target_y_ -= static_cast<float>(page) * line_height_;
+            target_y_ -= static_cast<double>(page) * line_height_;
         }
         else if (pressed(ImGuiKey_PageDown))
         {
             move_rows(page);
-            target_y_ += static_cast<float>(page) * line_height_;
+            target_y_ += static_cast<double>(page) * line_height_;
         }
         else if (pressed(ImGuiKey_Home))
         {
@@ -1314,7 +1315,7 @@ namespace simple_notepad
         }
     }
 
-    void editor::handle_mouse(float origin_x, float origin_y, bool hovered)
+    void editor::handle_mouse(float origin_x, double origin_y, bool hovered)
     {
         const ImGuiIO& io = ImGui::GetIO();
         const ImRect inner = ImGui::GetCurrentWindow()->InnerRect;
@@ -1402,7 +1403,7 @@ namespace simple_notepad
         float anchor_frac = 0.0f; // how far down its row the mouse was
         // unwrapped rows don't reflow, so the exact point scales instead, even over empty space
         bool point_anchor = false;
-        float anchor_row = 0.0f;
+        double anchor_row = 0.0;
         float anchor_text_x = 0.0f;
         const float old_space = ascii_advance_[' '];
         if (layout_size_ > 0.0f && layout_size_ != font_size)
@@ -1414,13 +1415,13 @@ namespace simple_notepad
             {
                 anchor_x = io.MousePos.x - view_left_;
                 anchor_y = io.MousePos.y - top_;
-                const float row_f = (anchor_y + scroll_y_ - old_pad) / line_height_;
+                const double row_f = (anchor_y + scroll_y_ - old_pad) / line_height_;
                 if (v.wrap)
                 {
                     const int r =
                         std::clamp(static_cast<int>(std::floor(row_f)), 0, static_cast<int>(rows_.size()) - 1);
                     anchor = pos_at(r, anchor_x + scroll_x_ - old_pad);
-                    anchor_frac = std::clamp(row_f - static_cast<float>(r), 0.0f, 1.0f);
+                    anchor_frac = static_cast<float>(std::clamp(row_f - r, 0.0, 1.0));
                 }
                 else
                 {
@@ -1433,7 +1434,8 @@ namespace simple_notepad
             {
                 anchor = caret_;
                 anchor_x = x_of(caret_) + old_pad - scroll_x_;
-                anchor_y = (static_cast<float>(row_of(caret_)) * line_height_) + old_pad - scroll_y_;
+                anchor_y =
+                    static_cast<float>((static_cast<double>(row_of(caret_)) * line_height_) + old_pad - scroll_y_);
             }
             zoom_x_ = view_left_ + anchor_x;
             zoom_y_ = top_ + anchor_y;
@@ -1513,7 +1515,7 @@ namespace simple_notepad
         else if (anchor >= 0)
         {
             snap_caret_ = true; // its animated position is in old-zoom pixels
-            const float row_y = static_cast<float>(row_of(anchor)) + anchor_frac;
+            const double row_y = static_cast<double>(row_of(anchor)) + anchor_frac;
             scroll_y_ = target_y_ = (row_y * line_height_) + pad - anchor_y;
             if (!v.wrap)
             {
@@ -1526,10 +1528,12 @@ namespace simple_notepad
             return ImVec2(v.wrap ? 0.0f : content_width_ + (pad * 2.0f) + (ascii_advance_[' '] * 2.0f),
                           (static_cast<float>(rows_.size()) * line_height_) + (pad * 2.0f) + (v.height * 0.5f));
         };
+        const auto content_height = [&] {
+            return (static_cast<double>(rows_.size()) * line_height_) + (pad * 2.0) + (v.height * 0.5);
+        };
         const auto clamp_targets = [&] {
-            const ImVec2 content = content_size();
-            target_x_ = std::clamp(target_x_, 0.0f, std::max(0.0f, content.x - view_width_));
-            target_y_ = std::clamp(target_y_, 0.0f, std::max(0.0f, content.y - view_height_));
+            target_x_ = std::clamp(target_x_, 0.0f, std::max(0.0f, content_size().x - view_width_));
+            target_y_ = std::clamp(target_y_, 0.0, std::max(0.0, content_height() - view_height_));
         };
         clamp_targets();
         scroll_x_ = v.wrap ? 0.0f : motion::approach(scroll_x_, target_x_, SCROLL_SPEED, PIXEL_SNAP);
@@ -1537,7 +1541,9 @@ namespace simple_notepad
 
         ImGui::SetCursorScreenPos({p0.x + gutter_width, p0.y});
         ImGui::SetNextWindowContentSize(content_size());
-        ImGui::SetNextWindowScroll({scroll_x_, scroll_y_});
+        // imgui's own scroll is a float: it only drives the scrollbar, the rows are placed from scroll_y_
+        const float sent_scroll_y = static_cast<float>(scroll_y_);
+        ImGui::SetNextWindowScroll({scroll_x_, sent_scroll_y});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
         ImGui::BeginChild("##text", {text_width, v.height}, ImGuiChildFlags_None,
                           ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav |
@@ -1556,7 +1562,10 @@ namespace simple_notepad
         view_height_ = window->InnerRect.GetHeight();
 
         // a scrollbar drag moved the view: follow it instead of animating back
-        if (std::abs(window->Scroll.y - scroll_y_) > 1.0f)
+        // imgui rounds what it was sent to a whole pixel and clamps it to its float content size, which can fall up
+        // to a float step short of the double one, so only a bigger difference is the user's
+        const float float_step = std::nextafter(sent_scroll_y, std::numeric_limits<float>::infinity()) - sent_scroll_y;
+        if (std::abs(window->Scroll.y - sent_scroll_y) > std::max(1.0f, 2.0f * float_step))
         {
             scroll_y_ = target_y_ = window->Scroll.y;
         }
@@ -1565,7 +1574,8 @@ namespace simple_notepad
             scroll_x_ = target_x_ = window->Scroll.x;
         }
         const float origin_x = window->Pos.x - window->Scroll.x + pad;
-        const float origin_y = window->Pos.y - window->Scroll.y + pad;
+        // whole-pixel scroll, as imgui's own was, so highlights and the caret line up with the glyphs and stay sharp
+        const double origin_y = static_cast<double>(window->Pos.y) - std::round(scroll_y_) + pad;
 
         const bool hovered = ImGui::IsWindowHovered();
         if (hovered && !io.KeyCtrl)
@@ -1596,7 +1606,7 @@ namespace simple_notepad
         if (scroll_to_caret_)
         {
             scroll_to_caret_ = false;
-            const float y = (static_cast<float>(row_of(caret_)) * line_height_) + pad;
+            const double y = (static_cast<double>(row_of(caret_)) * line_height_) + pad;
             target_y_ = std::clamp(target_y_, y + line_height_ + pad - view_height_, y - pad);
             if (!v.wrap)
             {
@@ -1660,7 +1670,7 @@ namespace simple_notepad
         {
             // matches as ticks on the scrollbar, placed by row like the minimap
             const ImRect bar = ImGui::GetWindowScrollbarRect(window, ImGuiAxis_Y);
-            const float content_h = content_size().y;
+            const double content_h = content_height();
             const float tick_h = std::max(2.0f, std::round(2.0f * dpi_));
             // the rows only change with the text, layout or match lists, not every animation frame
             if (mark_rows_key_ != std::pair{revision_, marks_revision_})
@@ -1683,8 +1693,8 @@ namespace simple_notepad
                 // raw loop: rows landing on the same pixel row draw once
                 for (const int r : rows)
                 {
-                    const float row_y = (static_cast<float>(r) * line_height_) + pad;
-                    const float y = std::floor(bar.Min.y + (row_y / content_h * bar.GetHeight()));
+                    const double row_y = (static_cast<double>(r) * line_height_) + pad;
+                    const auto y = static_cast<float>(std::floor(bar.Min.y + (row_y / content_h * bar.GetHeight())));
                     if (y > drawn)
                     {
                         text_dl->AddRectFilled({bar.Min.x + (2.0f * dpi_), y}, {bar.Max.x - (2.0f * dpi_), y + tick_h},
@@ -1887,7 +1897,7 @@ namespace simple_notepad
         return true;
     }
 
-    void editor::draw_text(float origin_x, float origin_y)
+    void editor::draw_text(float origin_x, double origin_y)
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImRect view = ImGui::GetCurrentWindow()->InnerRect;
@@ -1896,6 +1906,9 @@ namespace simple_notepad
         const int last_row = static_cast<int>(rows_.size()) - 1;
         const int first = std::clamp(static_cast<int>((inner.Min.y - origin_y) / lh), 0, last_row);
         const int last = std::clamp(static_cast<int>((inner.Max.y - origin_y) / lh) + 1, 0, last_row);
+        // screen y of a content-space y, worked out in double so rows far down stay a line apart
+        const auto screen_y = [&](double y) { return static_cast<float>(origin_y + y); };
+        const auto row_y = [&](int r) { return screen_y(static_cast<double>(r) * lh); };
         const auto [lo, hi] = selection();
         const int caret_row = row_of(caret_);
         const float text_offset = (lh - ImGui::GetFontSize()) * 0.5f;
@@ -1906,13 +1919,15 @@ namespace simple_notepad
         std::erase_if(flashes_, [&](const fade& f) { return now - f.time >= FLASH_SECONDS; });
 
         // selection: its ends glide like the caret
-        const auto end_at = [&](int pos) { return std::pair{x_of(pos), static_cast<float>(row_of(pos)) * lh}; };
+        const auto end_at = [&](int pos) {
+            return std::pair{static_cast<double>(x_of(pos)), static_cast<double>(row_of(pos)) * lh};
+        };
         select_settled_ = true;
         if (lo != hi)
         {
             const auto [lo_x, lo_y] = end_at(lo);
             const auto [hi_x, hi_y] = end_at(hi);
-            const std::array<float, 4> target{lo_x, lo_y, hi_x, hi_y};
+            const std::array<double, 4> target{lo_x, lo_y, hi_x, hi_y};
             if (snap_caret_)
             {
                 select_ends_ = target;
@@ -2001,7 +2016,7 @@ namespace simple_notepad
 
         if (focused_ && lo == hi)
         {
-            const float y = origin_y + (static_cast<float>(caret_row) * lh);
+            const float y = row_y(caret_row);
             dl->AddRectFilled({inner.Min.x, y}, {inner.Max.x, y + lh}, IM_COL32(255, 255, 255, 9));
         }
 
@@ -2063,7 +2078,7 @@ namespace simple_notepad
         {
             const row w = rows_[r];
             s = text_.contiguous(w.start, w.end);
-            const float y = origin_y + (static_cast<float>(r) * lh);
+            const float y = row_y(r);
             // indent guides, at each tab stop inside the leading whitespace; wrapped rows start at 0 so get none
             if (w.first)
             {
@@ -2091,16 +2106,18 @@ namespace simple_notepad
                 }
             }
             // the band between the gliding ends' rows; partly covered rows show it sliding in
-            const float row_top = static_cast<float>(r) * lh;
-            const float top = std::max(row_top, select_ends_[1]);
-            const float bottom = std::min(row_top + lh, select_ends_[3] + lh);
+            const double row_top = static_cast<double>(r) * lh;
+            const double top = std::max(row_top, select_ends_[1]);
+            const double bottom = std::min(row_top + lh, select_ends_[3] + lh);
             if (lo != hi && bottom > top)
             {
-                const float x0 = r <= select_lo_row ? origin_x + select_ends_[0] : origin_x;
-                const float x1 = r >= select_hi_row ? origin_x + select_ends_[2] : span_x(w, w.end, w.end + 1).second;
+                const float x0 =
+                    r <= select_lo_row ? origin_x + static_cast<float>(select_ends_[0]) : origin_x;
+                const float x1 = r >= select_hi_row ? origin_x + static_cast<float>(select_ends_[2])
+                                                    : span_x(w, w.end, w.end + 1).second;
                 if (x1 > x0)
                 {
-                    dl->AddRectFilled({x0, origin_y + top}, {x1, origin_y + bottom}, select_col, 3.0f * dpi_);
+                    dl->AddRectFilled({x0, screen_y(top)}, {x1, screen_y(bottom)}, select_col, 3.0f * dpi_);
                 }
             }
             for (const int p : {brackets_.first, brackets_.second})
@@ -2196,9 +2213,9 @@ namespace simple_notepad
 
         // smooth caret: its corners spring toward the target, then it blinks once settled
         const float target_x = x_of(caret_);
-        const float target_y = static_cast<float>(caret_row) * lh;
+        const double target_y = static_cast<double>(caret_row) * lh;
         // gliding in from a line scrolled out of view would sweep across the page
-        const bool was_shown = origin_y + caret_y_ + lh > inner.Min.y && origin_y + caret_y_ < inner.Max.y;
+        const bool was_shown = screen_y(caret_y_) + lh > inner.Min.y && screen_y(caret_y_) < inner.Max.y;
         if (snap_caret_ || (!was_shown && (target_x != caret_x_ || target_y != caret_y_)))
         {
             for (caret_corner& c : caret_corners_)
@@ -2209,7 +2226,7 @@ namespace simple_notepad
         }
         else if (target_x != caret_x_ || target_y != caret_y_)
         {
-            retarget_caret(target_x - caret_x_, target_y - caret_y_);
+            retarget_caret(target_x - caret_x_, static_cast<float>(target_y - caret_y_));
         }
         caret_x_ = target_x;
         caret_y_ = target_y;
@@ -2230,7 +2247,7 @@ namespace simple_notepad
         }
         const bool visible =
             !caret_settled_ || std::fmod(ImGui::GetTime() - caret_moved_, BLINK_HALF_PERIOD * 2) < BLINK_HALF_PERIOD;
-        const ImVec2 caret{origin_x + caret_x_, origin_y + caret_y_};
+        const ImVec2 caret{origin_x + caret_x_, screen_y(caret_y_)};
         const ImVec2 box_min{caret.x - (1.0f * dpi_), caret.y + (2.0f * dpi_)};
         const ImVec2 box_max{caret.x + (1.0f * dpi_), caret.y + lh - (2.0f * dpi_)};
         const ImU32 caret_color = ImGui::GetColorU32(ImGuiCol_InputTextCursor);
@@ -2255,7 +2272,7 @@ namespace simple_notepad
         ime.ViewportId = ImGui::GetMainViewport()->ID;
     }
 
-    void editor::draw_gutter(float x, float width, float origin_y)
+    void editor::draw_gutter(float x, float width, double origin_y)
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float lh = line_height_;
@@ -2280,7 +2297,8 @@ namespace simple_notepad
             const char* const end = std::format_to_n(label.data(), label.size(), "{}", rows_[r].line + 1).out;
             // consolas and both fallbacks (segoe ui, proggy clean) have tabular digits
             const float w = static_cast<float>(end - label.data()) * ascii_advance_['0'];
-            dl->AddText({x + width - (PAD * 0.75f * dpi_) - w, origin_y + (static_cast<float>(r) * lh) + text_offset},
+            const auto y = static_cast<float>(origin_y + (static_cast<double>(r) * lh));
+            dl->AddText({x + width - (PAD * 0.75f * dpi_) - w, y + text_offset},
                         rows_[r].line == caret_line ? bright : dim, label.data(), end);
         }
         dl->PopClipRect();
@@ -2292,15 +2310,19 @@ namespace simple_notepad
         const ImGuiIO& io = ImGui::GetIO();
         const float row_h = MINIMAP_ROW * dpi_;
         const float scale = MINIMAP_CHAR * dpi_ / ascii_advance_[' '];
-        const float total = static_cast<float>(rows_.size()) * row_h;
-        const float scroll_max = std::max(1.0f, (static_cast<float>(rows_.size()) * line_height_) +
+        const double total = static_cast<double>(rows_.size()) * row_h;
+        const double scroll_max = std::max(1.0, (static_cast<double>(rows_.size()) * line_height_) +
                                                     (PAD * 2.0f * dpi_) + (height_ * 0.5f) - view_height_);
         // when the whole minimap doesn't fit it scrolls in proportion to the editor
         // whole pixels: blocks under a pixel tall would flicker between one and two rows as it scrolls
-        const float offset =
-            total > height_ ? std::round(std::clamp(scroll_y_ / scroll_max, 0.0f, 1.0f) * (total - height_)) : 0.0f;
+        const double offset =
+            total > height_ ? std::round(std::clamp(scroll_y_ / scroll_max, 0.0, 1.0) * (total - height_)) : 0.0;
         const float block_h = std::max(1.0f, std::round(row_h * 0.7f));
-        const float view_top = top_ + (scroll_y_ / line_height_ * row_h) - offset;
+        const auto view_top = static_cast<float>(top_ + (scroll_y_ / line_height_ * row_h) - offset);
+        // minimap y of row r, in double for the same reason as the text's rows
+        const auto minimap_y = [&](int r) {
+            return static_cast<float>(std::round(top_ + (static_cast<double>(r) * row_h) - offset));
+        };
         const float view_h = view_height_ / line_height_ * row_h;
 
         // off-frame teardrop, sized by last frame's animation so it can be grabbed before the minimap
@@ -2321,7 +2343,7 @@ namespace simple_notepad
             drop_held = ImGui::IsItemActive();
             if (drop_held)
             {
-                target_y_ = ((io.MousePos.y - top_ + offset) / row_h * line_height_) - (view_height_ * 0.5f);
+                target_y_ = ((io.MousePos.y - top_ + offset) / row_h * line_height_) - (view_height_ * 0.5);
             }
             if (ImGui::IsItemDeactivated())
             {
@@ -2355,7 +2377,7 @@ namespace simple_notepad
         const bool hovered = ImGui::IsItemHovered();
         if (ImGui::IsItemActive())
         {
-            target_y_ = ((io.MousePos.y - top_ + offset) / row_h * line_height_) - (view_height_ * 0.5f);
+            target_y_ = ((io.MousePos.y - top_ + offset) / row_h * line_height_) - (view_height_ * 0.5);
             // inverse of the text blocks' mapping below; clamped to the content later, and to 0 when wrapping
             target_x_ = ((io.MousePos.x - x - (6.0f * dpi_)) / scale) + (PAD * dpi_) - (view_width_ * 0.5f);
         }
@@ -2399,7 +2421,7 @@ namespace simple_notepad
         {
             const row w = rows_[r];
             const char* s = text_.contiguous(w.start, w.end);
-            const float y = std::round(top_ + (static_cast<float>(r) * row_h) - offset);
+            const float y = minimap_y(r);
             float cx = 0.0f;
             float run = -1.0f;
             ImU32 run_col = ink;
@@ -2453,7 +2475,7 @@ namespace simple_notepad
             for (int r = first; r <= last && match != ranges.end(); ++r) // raw loop: visible rows by index
             {
                 const row w = rows_[r];
-                const float y = std::round(top_ + (static_cast<float>(r) * row_h) - offset);
+                const float y = minimap_y(r);
                 // raw loop: as in draw_text; at least 2 px wide so a short match still shows
                 for (; match != ranges.end() && match->first < w.end; ++match)
                 {
