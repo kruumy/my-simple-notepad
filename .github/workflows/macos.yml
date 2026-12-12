@@ -19,3 +19,9 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package
+        run: ditto -c -k --keepParent "build/Release/Simple Notepad.app" simple_notepad-macos.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: simple_notepad-macos
+          path: simple_notepad-macos.zip
