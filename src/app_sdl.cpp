@@ -12,6 +12,9 @@
 #include <initializer_list>
 #include <mutex>
 #include <system_error>
+#ifdef HAVE_APP_ICON_PNG
+#include "app_icon_png.h"
+#endif
 #ifdef __linux__
 #include <fontconfig/fontconfig.h>
 #endif
@@ -89,7 +92,8 @@ namespace simple_notepad
 
     int app::run(const std::filesystem::path& open_path)
     {
-        SDL_SetAppMetadata("Simple Notepad", nullptr, "io.github.kruumy.simple_notepad");
+        // the id is the wayland app id and x11 window class, which the desktop entry of the same name matches
+        SDL_SetAppMetadata("Simple Notepad", APP_VERSION, APP_ID);
         SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0"); // closing asks about unsaved changes first
         if (!SDL_Init(SDL_INIT_VIDEO))
         {
@@ -125,6 +129,14 @@ namespace simple_notepad
         {
             SDL_SetWindowHitTest(window_, sdl_callbacks::hit_test, this);
         }
+#ifdef HAVE_APP_ICON_PNG
+        // x11 shows this in the taskbar and alt-tab; wayland takes the desktop entry's icon instead
+        if (SDL_Surface* icon = SDL_LoadPNG_IO(SDL_IOFromConstMem(APP_ICON_PNG, sizeof(APP_ICON_PNG)), true))
+        {
+            SDL_SetWindowIcon(window_, icon);
+            SDL_DestroySurface(icon);
+        }
+#endif
         SDL_ShowWindow(window_);
         if (!open_path.empty())
         {

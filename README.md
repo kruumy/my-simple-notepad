@@ -6,6 +6,14 @@
 
 Runs on Windows (Win32 and Direct3D 11), Linux (SDL3 and Vulkan) and macOS (SDL3 and Metal).
 
+## Installing
+
+Every CI run on GitHub Actions has a download for each system.
+
+- **Windows** (`simple_notepad-windows`): run `install_win.bat`. It installs for your user only, adds a Start Menu shortcut and puts Simple Notepad under "Open with" for text files. `uninstall_win.bat` removes it.
+- **macOS** (`simple_notepad-macos`): unzip and move `Simple Notepad.app` to Applications. It runs on Apple silicon and Intel Macs with macOS 13.3 or later. The app isn't notarized, so the first time, right-click it and choose Open. It then shows up under "Open With" for text files.
+- **Linux** (`simple_notepad-linux`): unpack it for your user with `tar -xzf simple_notepad-linux-x86_64.tar.gz --strip-components=1 -C ~/.local`, or for everyone with `sudo tar -xzf simple_notepad-linux-x86_64.tar.gz -C /`. This adds the app to your menu with its icon and as an "Open with" choice for text files. It needs a GPU driver with Vulkan. Building from source and running `cmake --install build` does the same.
+
 ## Building
 
 You need CMake 3.16+ and a C++23 compiler (Visual Studio 2022+, GCC 13+ or Xcode 16+). Dear ImGui, simdutf and, off Windows, SDL3 are downloaded by CMake.

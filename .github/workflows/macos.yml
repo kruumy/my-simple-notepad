@@ -14,13 +14,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Configure
-        run: cmake -B build -DBUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+        # one app for both apple silicon and intel macs
+        run: cmake -B build -DBUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Check the bundle
+        run: |
+          app="build/Release/Simple Notepad.app"
+          plutil -lint "$app/Contents/Info.plist"
+          test -f "$app/Contents/Resources/app.icns"
+          lipo -info "$app/Contents/MacOS/Simple Notepad"
+          lipo "$app/Contents/MacOS/Simple Notepad" -verify_arch arm64 x86_64
       - name: Package
-        run: ditto -c -k --keepParent "build/Release/Simple Notepad.app" simple_notepad-macos.zip
+        run: |
+          # an ad-hoc signature, so the bundle's code and resources are sealed together
+          codesign --force --deep --sign - "build/Release/Simple Notepad.app"
+          ditto -c -k --keepParent "build/Release/Simple Notepad.app" simple_notepad-macos.zip
       - uses: actions/upload-artifact@v7
         with:
           name: simple_notepad-macos

@@ -19,7 +19,17 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Check the version resource
+        shell: pwsh
+        run: |
+          $info = (Get-Item build/Release/simple_notepad.exe).VersionInfo
+          "$($info.ProductName) $($info.ProductVersion)"
+          if ($info.ProductName -ne 'Simple Notepad') { exit 1 }
+      # the exe with the scripts that install it for the current user and add it to "open with"
       - uses: actions/upload-artifact@v7
         with:
-          name: simple_notepad
-          path: build/Release/simple_notepad.exe
+          name: simple_notepad-windows
+          path: |
+            build/Release/simple_notepad.exe
+            build/Release/install_win.bat
+            build/Release/uninstall_win.bat

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Simple Notepad
+GenericName=Text Editor
+Comment=A quick, simple text editor
+Exec=simple_notepad %f
+Icon=io.github.kruumy.simple_notepad
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.kruumy.simple_notepad
+Categories=Utility;TextEditor;
+Keywords=text;editor;notepad;code;
+MimeType=text/plain;text/markdown;text/csv;text/css;text/html;text/xml;text/x-c;text/x-csrc;text/x-chdr;text/x-c++;text/x-c++src;text/x-c++hdr;text/x-csharp;text/x-java;text/x-python;text/x-python3;text/x-shellscript;text/x-script.python;text/x-lua;text/x-sql;text/x-makefile;text/x-cmake;text/x-go;text/rust;text/x-log;text/javascript;application/javascript;application/json;application/xml;application/x-yaml;application/toml;application/x-shellscript;
