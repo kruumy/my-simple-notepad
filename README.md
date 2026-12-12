@@ -4,9 +4,7 @@
 
 my personal, fast, and opinionated notepad app.
 
-<img src="docs/badges/windows.svg" alt="Windows: Win32 and Direct3D 11">
-<img src="docs/badges/linux.svg" alt="Linux: SDL3 and Vulkan">
-<img src="docs/badges/macos.svg" alt="macOS: SDL3 and Metal">
+<img src="docs/badges/windows.svg" alt="Windows: Win32 and Direct3D 11"> <img src="docs/badges/linux.svg" alt="Linux: SDL3 and Vulkan"> <img src="docs/badges/macos.svg" alt="macOS: SDL3 and Metal">
 
 <img src="docs/demo.webp" width="100%" alt="Opening a 100 MB JSON file, scrolling through all 6.6 million lines, searching, jumping to line 5,000,000, editing and zooming">
 
