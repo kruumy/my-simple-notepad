@@ -1352,6 +1352,12 @@ namespace simple_notepad
 
     void app::draw_goto_modal()
     {
+        // another dialog that appears meanwhile (unsaved changes, changed on disk, big file saves) takes over;
+        // two modals opened in the same frame would keep closing each other
+        if (goto_open_ && (pending_ != action::none || reload_prompt_ || save_warning_))
+        {
+            goto_open_ = false;
+        }
         if (!goto_open_)
         {
             return;
