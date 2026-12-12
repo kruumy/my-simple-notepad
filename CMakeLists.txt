@@ -10,6 +10,8 @@ if(MSVC)
     add_compile_options(/utf-8) # sources hold UTF-8 literals such as the replacement character in text_file.cpp
 endif()
 
+include(FetchContent)
+
 # the app itself is windows-only for now; the file and encoding code it shares with the tests is portable
 if(WIN32)
     add_executable(${PROJECT_NAME} WIN32
@@ -27,7 +29,6 @@ if(WIN32)
     set_target_properties(${PROJECT_NAME} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
 
     # imgui
-    include(FetchContent)
     FetchContent_Declare(imgui
         GIT_REPOSITORY https://github.com/ocornut/imgui.git
         GIT_TAG v1.92.9b
@@ -51,6 +52,21 @@ else()
     message(STATUS "Simple Notepad's window layer is still Windows-only; building the unit tests alone")
 endif()
 
+# simdutf: fast utf-8 validation and utf-8/utf-16 conversion
+set(SIMDUTF_TESTS OFF CACHE BOOL "" FORCE)
+set(SIMDUTF_TOOLS OFF CACHE BOOL "" FORCE)
+set(SIMDUTF_BENCHMARKS OFF CACHE BOOL "" FORCE)
+set(SIMDUTF_ICONV OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(simdutf
+    GIT_REPOSITORY https://github.com/simdutf/simdutf.git
+    GIT_TAG v9.5.1
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(simdutf)
+if(WIN32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE simdutf::simdutf)
+endif()
+
 # unit tests (off by default): `cmake -B build -DBUILD_TESTS=ON && cmake --build build --config Release && ctest --test-dir build -C Release`
 option(BUILD_TESTS "Build the unit tests" OFF)
 if(BUILD_TESTS)
@@ -62,6 +78,7 @@ if(BUILD_TESTS)
         "src/text_file.cpp"
     )
     target_include_directories(simple_notepad_tests PRIVATE src tests)
+    target_link_libraries(simple_notepad_tests PRIVATE simdutf::simdutf)
     if(WIN32)
         target_compile_definitions(simple_notepad_tests PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()

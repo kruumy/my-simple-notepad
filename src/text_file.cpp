@@ -12,6 +12,7 @@
 #include <cstring>
 #include <format>
 #include <memory>
+#include <simdutf.h>
 #include <stdexcept>
 
 namespace simple_notepad
@@ -100,85 +101,60 @@ namespace simple_notepad
         return c;
     }
 
+    // simdutf does the bulk work; the scalar helpers above only repair malformed text and handle windows-1252
+
     static bool is_valid_utf8(std::string_view bytes)
     {
-        for (size_t at = 0; at < bytes.size();) // raw loop: next_utf8 advances at
-        {
-            if (static_cast<unsigned char>(bytes[at]) < 0x80)
-            {
-                ++at; // fast path for ascii, which is most of most files
-                continue;
-            }
-            if (!next_utf8(bytes, at))
-            {
-                return false;
-            }
-        }
-        return true;
+        return simdutf::validate_utf8(bytes.data(), bytes.size());
     }
 
-    static std::u16string utf8_to_utf16(std::string_view bytes)
-    {
-        std::u16string out;
-        out.reserve(bytes.size());
-        for (size_t at = 0; at < bytes.size();) // raw loop: next_utf8 advances at
-        {
-            const char32_t c = next_utf8(bytes, at).value_or(REPLACEMENT);
-            if (c >= 0x10000)
-            {
-                out += static_cast<char16_t>(0xD800 + ((c - 0x10000) >> 10));
-                out += static_cast<char16_t>(0xDC00 + ((c - 0x10000) & 0x3FF));
-            }
-            else
-            {
-                out += static_cast<char16_t>(c);
-            }
-        }
-        return out;
-    }
-
-    // units are read in the given byte order; an unpaired surrogate becomes the replacement character
+    // utf-16 bytes in the given order to utf-8; an unpaired surrogate becomes the replacement character
     static std::string utf16_to_utf8(std::string_view bytes, bool big_endian)
     {
-        const size_t units = bytes.size() / 2;
-        const auto unit = [&](size_t i) -> char16_t {
-            const auto a = static_cast<unsigned char>(bytes[i * 2]);
-            const auto b = static_cast<unsigned char>(bytes[(i * 2) + 1]);
-            return static_cast<char16_t>(big_endian ? ((a << 8) | b) : ((b << 8) | a));
-        };
+        std::u16string units(bytes.size() / 2, u'\0');
+        std::memcpy(units.data(), bytes.data(), units.size() * 2); // aligned, as simdutf needs
+        const bool truncated = bytes.size() % 2 != 0;
+        if (big_endian)
+        {
+            simdutf::to_well_formed_utf16be(units.data(), units.size(), units.data());
+        }
+        else
+        {
+            simdutf::to_well_formed_utf16le(units.data(), units.size(), units.data());
+        }
+        const size_t length = big_endian ? simdutf::utf8_length_from_utf16be(units.data(), units.size())
+                                         : simdutf::utf8_length_from_utf16le(units.data(), units.size());
         std::string out;
-        out.reserve(units * 3 / 2);
-        for (size_t i = 0; i < units; ++i)
-        {
-            const char16_t u = unit(i);
-            if (u >= 0xD800 && u <= 0xDBFF && i + 1 < units && unit(i + 1) >= 0xDC00 && unit(i + 1) <= 0xDFFF)
+        out.resize_and_overwrite(length + (truncated ? 3 : 0), [&](char* data, size_t) {
+            size_t written = big_endian ? simdutf::convert_valid_utf16be_to_utf8(units.data(), units.size(), data)
+                                        : simdutf::convert_valid_utf16le_to_utf8(units.data(), units.size(), data);
+            if (truncated)
             {
-                append_utf8(out, 0x10000 + ((static_cast<char32_t>(u) - 0xD800) << 10) + (unit(i + 1) - 0xDC00));
-                ++i;
+                std::memcpy(data + written, "\xEF\xBF\xBD", 3); // a cut-off last unit shows up instead of vanishing
+                written += 3;
             }
-            else
-            {
-                append_utf8(out, (u >= 0xD800 && u <= 0xDFFF) ? REPLACEMENT : u);
-            }
-        }
-        if (bytes.size() % 2 != 0)
-        {
-            append_utf8(out, REPLACEMENT); // a truncated last unit shows up instead of vanishing
-        }
+            return written;
+        });
         return out;
     }
 
-    static std::string utf16_bytes(std::u16string_view text, bool big_endian)
+    // utf-8 to utf-16 bytes in the given order; malformed bytes become the replacement character
+    static std::string utf8_to_utf16_bytes(std::string_view text, bool big_endian)
     {
-        std::string out(text.size() * 2, '\0');
-        for (size_t i = 0; i < text.size(); ++i)
+        std::string repaired;
+        if (!is_valid_utf8(text))
         {
-            const auto hi = static_cast<char>(text[i] >> 8);
-            const auto lo = static_cast<char>(text[i] & 0xFF);
-            out[i * 2] = big_endian ? hi : lo;
-            out[(i * 2) + 1] = big_endian ? lo : hi;
+            repaired.reserve(text.size());
+            for (size_t at = 0; at < text.size();) // raw loop: next_utf8 advances at
+            {
+                append_utf8(repaired, next_utf8(text, at).value_or(REPLACEMENT));
+            }
+            text = repaired;
         }
-        return out;
+        std::u16string units(simdutf::utf16_length_from_utf8(text.data(), text.size()), u'\0');
+        units.resize(big_endian ? simdutf::convert_valid_utf8_to_utf16be(text.data(), text.size(), units.data())
+                                : simdutf::convert_valid_utf8_to_utf16le(text.data(), text.size(), units.data()));
+        return {reinterpret_cast<const char*>(units.data()), units.size() * 2};
     }
 
     // ---------------------------------------------------------------- ansi
@@ -196,20 +172,21 @@ namespace simple_notepad
         {
             throw std::runtime_error("The text is too large to convert"); // an empty result would lose it
         }
-        std::u16string wide(static_cast<size_t>(len), u'\0');
-        MultiByteToWideChar(CP_ACP, 0, bytes.data(), static_cast<int>(bytes.size()),
-                            reinterpret_cast<wchar_t*>(wide.data()), len);
-        return utf16_to_utf8(utf16_bytes(wide, false), false);
+        std::wstring wide(static_cast<size_t>(len), L'\0');
+        MultiByteToWideChar(CP_ACP, 0, bytes.data(), static_cast<int>(bytes.size()), wide.data(), len);
+        return utf16_to_utf8({reinterpret_cast<const char*>(wide.data()), wide.size() * 2}, false);
     }
 
     static std::string utf8_to_ansi(std::string_view text)
     {
-        const std::u16string wide = utf8_to_utf16(text);
+        const std::string units = utf8_to_utf16_bytes(text, false);
+        std::wstring wide(units.size() / 2, L'\0');
+        std::memcpy(wide.data(), units.data(), units.size());
         if (wide.empty())
         {
             return {};
         }
-        const auto* data = reinterpret_cast<const wchar_t*>(wide.data());
+        const wchar_t* data = wide.data();
         const int len =
             WideCharToMultiByte(CP_ACP, 0, data, static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
         if (len == 0)
@@ -606,7 +583,7 @@ namespace simple_notepad
         case text_encoding::utf16_le:
         case text_encoding::utf16_be: {
             const bool big_endian = encoding == text_encoding::utf16_be;
-            converted = utf16_bytes(utf8_to_utf16(joined_lines(body, crlf)), big_endian);
+            converted = utf8_to_utf16_bytes(joined_lines(body, crlf), big_endian);
             prefix = big_endian ? "\xFE\xFF" : "\xFF\xFE";
             body = {converted, {}};
             crlf = false; // already expanded
