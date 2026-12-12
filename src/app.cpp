@@ -1,46 +1,35 @@
+#define IMGUI_DEFINE_MATH_OPERATORS // before any imgui.h, including the one app_internal.h brings
 #include "app.h"
+#include "app_internal.h"
 #include "ini.h"
 
-#define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
-#include "imgui_impl_dx11.h"
-#include "imgui_impl_win32.h"
 #include "imgui_internal.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include "motion.h"
-#include <windows.h>
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
 #include <cmath>
-#include <commdlg.h>
 #include <cstddef>
 #include <cstring>
-#include <dwmapi.h>
+#include <ctime>
 #include <format>
+#include <functional>
 #include <future>
 #include <limits>
 #include <memory>
-#include <shellapi.h>
 #include <system_error>
 #include <thread>
 #include <type_traits>
-#include <windef.h>
-#include <windowsx.h>
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
 namespace simple_notepad
 {
-    constexpr float BASE_FONT_SIZE = 16.0f;
     constexpr float MENU_FONT_SIZE = 17.0f;
     constexpr float MENU_PADDING_Y = 11.0f;
-    constexpr float EDITOR_FONT_SIZE = 17.0f;
     constexpr float MIN_ZOOM = 0.5f;
     constexpr float MAX_ZOOM = 4.0f;
-    constexpr float MIN_WINDOW_WIDTH = 480.0f; // unscaled pixels
-    constexpr float MIN_WINDOW_HEIGHT = 300.0f;
     constexpr double TOAST_SECONDS = 2.2;
     constexpr double MODAL_FADE_SECONDS = 0.06;
     // notepad++'s limit too; the editor keeps int offsets
@@ -52,22 +41,20 @@ namespace simple_notepad
     // saves of files this big closer together than REPEAT_SAVE_SECONDS get a warning
     constexpr size_t WARN_SAVE_BYTES = static_cast<const size_t>(16 * 1024 * 1024);
     constexpr double REPEAT_SAVE_SECONDS = 10.0;
-    constexpr ImVec4 CLEAR_COLOR{0.122f, 0.122f, 0.122f, 1.0f};
-    constexpr COLORREF WINDOW_BRUSH = RGB(31, 31, 31);
 
-    // runs work on its own thread, then posts a message so the sleeping event loop wakes to collect the result.
+    // runs work on its own thread, then wakes the sleeping event loop to collect the result.
     // detached: dropping the future of a superseded load must not wait for it
     template <typename work_type>
-    static std::future<std::invoke_result_t<work_type&>> run_detached(HWND hwnd, work_type work)
+    static std::future<std::invoke_result_t<work_type&>> run_detached(std::function<void()> wake, work_type work)
     {
         // shared, so the work outlives a thread that never started; the task stores any exception in the future
         auto task = std::make_shared<std::packaged_task<std::invoke_result_t<work_type&>()>>(std::move(work));
         std::future<std::invoke_result_t<work_type&>> result = task->get_future();
         try
         {
-            std::thread([hwnd, task] {
+            std::thread([wake = std::move(wake), task] {
                 (*task)();
-                PostMessageW(hwnd, WM_APP, 0, 0); // after the result is set, so the woken loop finds it ready
+                wake(); // after the result is set, so the woken loop finds it ready
             }).detach();
         }
         catch (const std::system_error&)
@@ -132,224 +119,36 @@ namespace simple_notepad
         c[ImGuiCol_NavCursor] = {0, 0, 0, 0};
     }
 
-    // ---------------------------------------------------------------- lifetime
-
-    int app::run(const std::wstring& open_path)
+    // the ui font doubles as the editor's fallback for glyphs the monospace one lacks
+    void app::add_fonts(const font_source& ui, const font_source& mono)
     {
-        ImGui_ImplWin32_EnableDpiAwareness();
-        load_settings();
-
-        const WNDCLASSEXW wc{
-            .cbSize = sizeof(WNDCLASSEXW),
-            .lpfnWndProc = window_proc,
-            .hInstance = GetModuleHandleW(nullptr),
-            .hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1)), // id from res/app.rc
-            .hCursor = LoadCursorW(nullptr, IDC_ARROW),
-            .hbrBackground = CreateSolidBrush(WINDOW_BRUSH),
-            .lpszClassName = L"simple_notepad",
-        };
-        RegisterClassExW(&wc);
-
-        hwnd_ = CreateWindowExW(WS_EX_ACCEPTFILES, wc.lpszClassName, L"Simple Notepad", WS_OVERLAPPEDWINDOW,
-                                CW_USEDEFAULT, CW_USEDEFAULT, 960, 640, nullptr, nullptr, wc.hInstance, this);
-        if (hwnd_ == nullptr)
-        {
-            MessageBoxW(nullptr, L"Could not create the window.", L"Simple Notepad", MB_ICONERROR);
-            return 1;
-        }
-
-        // creation computes the frame before our caption-less layout applies
-        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
-        const BOOL dark = TRUE;
-        DwmSetWindowAttribute(hwnd_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-        // the gpu driver takes ~200 ms to create a device, so show the empty window first; frames wait for ready_
-        ShowWindow(hwnd_, SW_SHOWNORMAL);
-        UpdateWindow(hwnd_); // paints the background brush now, as the loop is not pumping yet
-        if (!open_path.empty())
-        {
-            // started first, so the file loads while the device is created
-            // a relative argument would otherwise follow the working directory, which the file dialogs change
-            std::error_code ec;
-            const std::filesystem::path full = std::filesystem::absolute(open_path, ec);
-            open(ec ? std::filesystem::path(open_path) : full);
-        }
-        if (!create_device())
-        {
-            MessageBoxW(nullptr, L"Could not create a Direct3D 11 device.", L"Simple Notepad", MB_ICONERROR);
-            return 1;
-        }
-
-        IMGUI_CHECKVERSION();
-        ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
-        io.IniFilename = nullptr;
-        io.LogFilename = nullptr;
-        ImGui_ImplWin32_Init(hwnd_);
-        ImGui_ImplDX11_Init(device_.Get(), context_.Get());
-
-        // system fonts keep the exe tiny; the ui font doubles as the editor's fallback for non-latin glyphs
-        std::wstring windows_dir(MAX_PATH, L'\0');
-        windows_dir.resize(GetWindowsDirectoryW(windows_dir.data(), MAX_PATH));
-        const std::filesystem::path fonts = std::filesystem::path(windows_dir) / L"Fonts";
-        const std::string ui_path = text_file::to_utf8((fonts / L"segoeui.ttf").wstring());
-        const std::string mono_path = text_file::to_utf8((fonts / L"consola.ttf").wstring());
-        const bool have_ui = std::filesystem::exists(fonts / L"segoeui.ttf");
-        ui_font_ = have_ui ? io.Fonts->AddFontFromFileTTF(ui_path.c_str(), BASE_FONT_SIZE) : io.Fonts->AddFontDefault();
-        editor_font_ = std::filesystem::exists(fonts / L"consola.ttf")
-                           ? io.Fonts->AddFontFromFileTTF(mono_path.c_str(), EDITOR_FONT_SIZE)
-                           : ui_font_;
-        if (have_ui && editor_font_ != ui_font_)
-        {
-            ImFontConfig merge;
-            merge.MergeMode = true;
-            io.Fonts->AddFontFromFileTTF(ui_path.c_str(), EDITOR_FONT_SIZE, &merge);
-        }
-
-        set_dpi(ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd_));
-        zoom_shown_ = settings_.zoom;
-        update_title();
-        ready_ = true;
-
-        // event-driven loop: sleeps until input arrives, renders only while something changes
-        while (running_)
-        {
-            MSG msg;
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        const auto add = [&](const font_source& font, float size, bool merge) -> ImFont* {
+            std::error_code ec;
+            if (font.path.empty() || !std::filesystem::is_regular_file(font.path, ec))
             {
-                if (msg.message == WM_QUIT)
-                {
-                    running_ = false;
-                }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                return nullptr;
             }
-            poll_io();
-            if (!running_)
-            {
-                break;
-            }
-            const bool minimized = IsIconic(hwnd_) != FALSE;
-            if (minimized || (frames_ <= 0 && !animating()))
-            {
-                // wake exactly when the caret blink flips
-                const DWORD wait = (!minimized && focused_ && editor_.focused())
-                                       ? static_cast<DWORD>(editor_.seconds_until_blink() * 1000.0) + 1
-                                       : INFINITE;
-                if (MsgWaitForMultipleObjects(0, nullptr, FALSE, wait, QS_ALLINPUT) == WAIT_TIMEOUT)
-                {
-                    frames_ = 1;
-                }
-                continue;
-            }
-            frame();
-            --frames_;
-        }
-
-        if (saving_)
-        {
-            saving_->then = action::none; // the app is closing; only the write itself must finish
-            finish_save();
-        }
-        save_settings();
-        ImGui_ImplDX11_Shutdown();
-        ImGui_ImplWin32_Shutdown();
-        ImGui::DestroyContext();
-        target_.Reset();
-        if (frame_ready_ != nullptr)
-        {
-            CloseHandle(frame_ready_);
-        }
-        swap_chain_.Reset();
-        context_.Reset();
-        device_.Reset();
-        DestroyWindow(hwnd_);
-        DeleteObject(wc.hbrBackground);
-        return 0;
-    }
-
-    bool app::create_device()
-    {
-        constexpr std::array levels{D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
-        const auto create = [&](D3D_DRIVER_TYPE type) {
-            return D3D11CreateDevice(nullptr, type, nullptr, 0, levels.data(), static_cast<UINT>(levels.size()),
-                                     D3D11_SDK_VERSION, &device_, nullptr, &context_);
+            ImFontConfig config;
+            config.FontNo = font.index;
+            config.MergeMode = merge;
+            return io.Fonts->AddFontFromFileTTF(path_to_utf8(font.path).c_str(), size, &config);
         };
-        if (FAILED(create(D3D_DRIVER_TYPE_HARDWARE)) && FAILED(create(D3D_DRIVER_TYPE_WARP)))
+        ui_font_ = add(ui, BASE_FONT_SIZE, false);
+        const bool have_ui = ui_font_ != nullptr;
+        if (!have_ui)
         {
-            return false;
+            ui_font_ = io.Fonts->AddFontDefault();
         }
-        Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
-        Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
-        Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
-        if (FAILED(device_.As(&dxgi_device)) || FAILED(dxgi_device->GetAdapter(&adapter)) ||
-            FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))))
+        editor_font_ = add(mono, EDITOR_FONT_SIZE, false);
+        if (editor_font_ == nullptr)
         {
-            return false;
+            editor_font_ = ui_font_;
         }
-        const DXGI_SWAP_CHAIN_DESC1 sd{
-            .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
-            .SampleDesc = {.Count = 1},
-            .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            .BufferCount = 2,
-            .Scaling = DXGI_SCALING_NONE, // shown unstretched from the top left, so buffers may outsize the window
-            .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
-            .Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
-        };
-        if (FAILED(factory->CreateSwapChainForHwnd(device_.Get(), hwnd_, &sd, nullptr, nullptr, &swap_chain_)))
+        else if (have_ui)
         {
-            return false;
+            add(ui, EDITOR_FONT_SIZE, true);
         }
-        factory->MakeWindowAssociation(hwnd_, DXGI_MWA_NO_ALT_ENTER); // a text editor has no exclusive fullscreen
-        create_target();
-        // the loop sleeps on this handle until the gpu can take a frame, instead of blocking inside present
-        Microsoft::WRL::ComPtr<IDXGISwapChain2> chain2;
-        if (SUCCEEDED(swap_chain_.As(&chain2)))
-        {
-            chain2->SetMaximumFrameLatency(1);
-            frame_ready_ = chain2->GetFrameLatencyWaitableObject();
-        }
-        return true;
-    }
-
-    void app::create_target()
-    {
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> back;
-        swap_chain_->GetBuffer(0, IID_PPV_ARGS(&back));
-        device_->CreateRenderTargetView(back.Get(), nullptr, &target_);
-    }
-
-    void app::resize(UINT width, UINT height)
-    {
-        if (!swap_chain_ || width == 0 || height == 0)
-        {
-            return;
-        }
-        DXGI_SWAP_CHAIN_DESC1 buffers{};
-        swap_chain_->GetDesc1(&buffers);
-        // a drag keeps roomy buffers and draws in their top left, as reallocating costs more than a frame
-        if (sizing_)
-        {
-            if (width <= buffers.Width && height <= buffers.Height)
-            {
-                return;
-            }
-            MONITORINFO monitor{.cbSize = sizeof(MONITORINFO)};
-            GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor);
-            // half again over the window, so growing past the monitor still reallocates only now and then
-            width = std::max(
-                {width + (width / 2), buffers.Width, static_cast<UINT>(monitor.rcWork.right - monitor.rcWork.left)});
-            height = std::max(
-                {height + (height / 2), buffers.Height, static_cast<UINT>(monitor.rcWork.bottom - monitor.rcWork.top)});
-        }
-        else if (width == buffers.Width && height == buffers.Height)
-        {
-            return;
-        }
-        presented_.clear(); // new buffers start undefined
-        target_.Reset();
-        swap_chain_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN,
-                                   DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
-        create_target();
     }
 
     void app::set_dpi(float scale)
@@ -360,170 +159,6 @@ namespace simple_notepad
         apply_theme(style);
         style.ScaleAllSizes(scale);
         style.FontScaleDpi = scale;
-    }
-
-    // ---------------------------------------------------------------- win32
-
-    LRESULT CALLBACK app::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
-    {
-        if (msg == WM_NCCREATE)
-        {
-            auto* created = static_cast<app*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
-            created->hwnd_ = hwnd; // handle_message needs it before CreateWindowExW returns
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(created));
-        }
-        auto* self = reinterpret_cast<app*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        return self != nullptr ? self->handle_message(msg, wparam, lparam) : DefWindowProcW(hwnd, msg, wparam, lparam);
-    }
-
-    LRESULT app::handle_message(UINT msg, WPARAM wparam, LPARAM lparam)
-    {
-        frames_ = 2; // one to react, one for imgui to settle hover/focus changes
-        switch (msg)
-        {
-        case WM_KEYDOWN:
-            // after a find, enter keeps jumping to the next match instead of replacing the selection
-            if (wparam == VK_RETURN && find_cycling_)
-            {
-                find_next(GetKeyState(VK_SHIFT) < 0);
-                return 0;
-            }
-            if (wparam != VK_F3 && wparam != VK_SHIFT)
-            {
-                find_cycling_ = false;
-            }
-            break;
-        case WM_CHAR:
-            if (wparam == '\r' && find_cycling_)
-            {
-                return 0;
-            }
-            break;
-        case WM_LBUTTONDOWN:
-        case WM_RBUTTONDOWN:
-            find_cycling_ = false;
-            break;
-        case WM_MOUSEWHEEL:
-            if (GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL)
-            {
-                set_zoom(settings_.zoom + (GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? 0.1f : -0.1f));
-                return 0;
-            }
-            break;
-        default:
-            break;
-        }
-
-        if (ImGui::GetCurrentContext() != nullptr && ImGui_ImplWin32_WndProcHandler(hwnd_, msg, wparam, lparam))
-        {
-            return 1;
-        }
-
-        switch (msg)
-        {
-        case WM_ENTERSIZEMOVE:
-        case WM_EXITSIZEMOVE:
-            sizing_ = msg == WM_ENTERSIZEMOVE; // rewrapping a big file every frame of a drag would stall it
-            if (!sizing_)
-            {
-                RECT client{};
-                GetClientRect(hwnd_, &client);
-                resize(static_cast<UINT>(client.right), static_cast<UINT>(client.bottom)); // frees the drag's slack
-                if (ready_ && !in_frame_)
-                {
-                    frame(); // the exact buffers start undefined
-                }
-            }
-            return 0;
-        case WM_SIZE:
-            if (wparam != SIZE_MINIMIZED)
-            {
-                resize(LOWORD(lparam), HIWORD(lparam));
-                // draw during the modal resize loop so the window never shows stale or stretched content
-                if (ready_ && !in_frame_)
-                {
-                    frame();
-                }
-            }
-            return 0;
-        case WM_NCCALCSIZE:
-            if (wparam != FALSE)
-            {
-                // keep the standard side and bottom frames (resize edges, shadow) but take over the caption strip
-                auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
-                const LONG top = params->rgrc[0].top;
-                DefWindowProcW(hwnd_, msg, wparam, lparam);
-                params->rgrc[0].top = top;
-                if (IsZoomed(hwnd_) != FALSE)
-                {
-                    // a maximized window hangs its frame off-screen; keep the menu bar on it
-                    const UINT dpi = GetDpiForWindow(hwnd_);
-                    params->rgrc[0].top +=
-                        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-                }
-                return 0;
-            }
-            break;
-        case WM_GETMINMAXINFO: {
-            auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
-            const float scale = static_cast<float>(GetDpiForWindow(hwnd_)) / USER_DEFAULT_SCREEN_DPI;
-            info->ptMinTrackSize = {.x = static_cast<LONG>(MIN_WINDOW_WIDTH * scale),
-                                    .y = static_cast<LONG>(MIN_WINDOW_HEIGHT * scale)};
-            return 0;
-        }
-        case WM_NCHITTEST: {
-            const LRESULT hit = DefWindowProcW(hwnd_, msg, wparam, lparam);
-            return hit == HTCLIENT ? hit_test(lparam) : hit;
-        }
-        case WM_NCRBUTTONUP: {
-            // right-clicking the title opens our menu; the rest of the caption keeps the system menu
-            POINT p{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
-            ScreenToClient(hwnd_, &p);
-            if (wparam == HTCAPTION && PtInRect(&title_, p) != FALSE)
-            {
-                title_menu_ = true;
-                return 0;
-            }
-            break;
-        }
-        case WM_ACTIVATE:
-            focused_ = LOWORD(wparam) != WA_INACTIVE;
-            if (focused_)
-            {
-                check_disk();
-            }
-            break;
-        case WM_DPICHANGED: {
-            set_dpi(static_cast<float>(HIWORD(wparam)) / USER_DEFAULT_SCREEN_DPI);
-            const auto* rect = reinterpret_cast<const RECT*>(lparam);
-            SetWindowPos(hwnd_, nullptr, rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-            return 0;
-        }
-        case WM_DROPFILES: {
-            auto* const drop = reinterpret_cast<HDROP>(wparam);
-            std::wstring file(DragQueryFileW(drop, 0, nullptr, 0) + 1, L'\0');
-            file.resize(DragQueryFileW(drop, 0, file.data(), static_cast<UINT>(file.size())));
-            DragFinish(drop);
-            dropped_path_ = std::move(file);
-            request(action::open_dropped);
-            return 0;
-        }
-        case WM_SYSCOMMAND:
-            if ((wparam & 0xFFF0) == SC_KEYMENU) // no alt-menu beep
-            {
-                return 0;
-            }
-            break;
-        case WM_CLOSE:
-            request(action::exit);
-            return 0;
-        case WM_DESTROY:
-            return 0;
-        default:
-            break;
-        }
-        return DefWindowProcW(hwnd_, msg, wparam, lparam);
     }
 
     // ---------------------------------------------------------------- frame
@@ -551,9 +186,14 @@ namespace simple_notepad
     void app::frame()
     {
         in_frame_ = true;
-        ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
+        new_backend_frame();
         ImGui::NewFrame();
+        // imgui takes at most one change per key and modifier per frame, so a burst (ctrl+s typed quickly, a paste
+        // from a macro tool) leaves the rest queued; keep drawing until it has all been seen
+        if (ImGui::GetCurrentContext()->InputEventsQueue.Size > 0)
+        {
+            frames_ = std::max(frames_, 2);
+        }
 
         // relayout snaps to the new size (per-frame resizing rebakes glyphs); the editor eases by scaling instead
         zoom_shown_ = motion::approach(zoom_shown_, settings_.zoom, 20.0f, 0.001f);
@@ -605,19 +245,10 @@ namespace simple_notepad
             update_title();
             in_frame_ = false;
             // a fast mouse sends ~1000 messages a second; without this wait each one would build a frame
-            DwmFlush();
+            wait_for_vblank();
             return;
         }
-        if (frame_ready_ != nullptr)
-        {
-            WaitForSingleObjectEx(frame_ready_, 1000, TRUE);
-        }
-        context_->OMSetRenderTargets(1, target_.GetAddressOf(), nullptr);
-        context_->ClearRenderTargetView(target_.Get(), &CLEAR_COLOR.x);
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        swap_chain_->Present(1, 0);
-        // caps the frame rate when the driver forces vsync off and ignores the sync interval
-        DwmFlush();
+        present();
 
         update_title();
         in_frame_ = false;
@@ -706,8 +337,17 @@ namespace simple_notepad
         }
         if (ImGui::Shortcut(ImGuiKey_F5, global) && editor_.focused() && !still_opening())
         {
-            const auto now = std::chrono::current_zone()->to_local(std::chrono::system_clock::now());
-            editor_.insert(std::format("{:%H:%M %d/%m/%Y}", std::chrono::floor<std::chrono::seconds>(now)));
+            // through the c library, as libc++ (macos) has no std::chrono::current_zone
+            const std::time_t now = std::time(nullptr);
+            std::tm local{};
+#ifdef _WIN32
+            localtime_s(&local, &now);
+#else
+            localtime_r(&now, &local);
+#endif
+            std::array<char, 32> stamp{};
+            const size_t length = std::strftime(stamp.data(), stamp.size(), "%H:%M %d/%m/%Y", &local);
+            editor_.insert(std::string_view(stamp.data(), length));
         }
         if (find_open_ && editor_.focused() && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
         {
@@ -850,27 +490,28 @@ namespace simple_notepad
     // the menu bar doubles as the title bar: title, drag area and window buttons
     void app::draw_caption()
     {
+        if (!custom_frame())
+        {
+            return; // the system's own title bar shows the title and the window buttons
+        }
         const ImRect bar = ImGui::GetCurrentWindow()->MenuBarRect();
         const float button_w = 46.0f * dpi_scale_;
         const float buttons_x = bar.Max.x - (button_w * 3.0f);
-        caption_ = {.left = static_cast<LONG>(ImGui::GetCursorScreenPos().x),
-                    .top = static_cast<LONG>(bar.Min.y),
-                    .right = static_cast<LONG>(buttons_x),
-                    .bottom = static_cast<LONG>(bar.Max.y)};
+        caption_ = {.min_x = ImGui::GetCursorScreenPos().x, .min_y = bar.Min.y, .max_x = buttons_x, .max_y = bar.Max.y};
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 title_size = ImGui::CalcTextSize(title_utf8_.c_str());
         const float title_x =
-            std::max((bar.Min.x + bar.Max.x - title_size.x) * 0.5f, static_cast<float>(caption_.left));
+            std::max((bar.Min.x + bar.Max.x - title_size.x) * 0.5f, caption_.min_x);
         const float title_y = (bar.Min.y + bar.Max.y - title_size.y) * 0.5f;
-        dl->PushClipRect({static_cast<float>(caption_.left), bar.Min.y}, {buttons_x, bar.Max.y}, true);
+        dl->PushClipRect({caption_.min_x, bar.Min.y}, {buttons_x, bar.Max.y}, true);
         dl->AddText({title_x, title_y}, ImGui::GetColorU32(ImGuiCol_TextDisabled, focused_ ? 1.0f : 0.6f),
                     title_utf8_.c_str());
         dl->PopClipRect();
-        title_ = {.left = static_cast<LONG>(title_x),
-                  .top = static_cast<LONG>(bar.Min.y),
-                  .right = static_cast<LONG>(std::min(title_x + title_size.x, buttons_x)),
-                  .bottom = static_cast<LONG>(bar.Max.y)};
+        title_ = {.min_x = title_x,
+                  .min_y = bar.Min.y,
+                  .max_x = std::min(title_x + title_size.x, buttons_x),
+                  .max_y = bar.Max.y};
         if (title_menu_)
         {
             title_menu_ = false;
@@ -880,7 +521,7 @@ namespace simple_notepad
         {
             if (ImGui::MenuItem("Copy File Path", nullptr, false, !path_.empty()))
             {
-                ImGui::SetClipboardText(text_file::to_utf8(path_.wstring()).c_str());
+                ImGui::SetClipboardText(path_to_utf8(path_).c_str());
                 show_toast("Copied file path");
             }
             ImGui::EndPopup();
@@ -889,7 +530,7 @@ namespace simple_notepad
         const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text, focused_ ? 0.9f : 0.5f);
         const float g = 5.0f * dpi_scale_; // half the glyph size
         const float t = std::max(1.0f, dpi_scale_);
-        const bool zoomed = IsZoomed(hwnd_) != FALSE;
+        const bool zoomed = is_maximized();
         for (int i = 0; i < 3; ++i) // raw loop: minimize, maximize, close by index
         {
             const ImVec2 min{buttons_x + (button_w * static_cast<float>(i)), bar.Min.y};
@@ -912,7 +553,7 @@ namespace simple_notepad
                 dl->AddLine({c.x - g, c.y}, {c.x + g, c.y}, ink, t);
                 if (clicked)
                 {
-                    ShowWindow(hwnd_, SW_MINIMIZE);
+                    minimize_window();
                 }
                 break;
             case 1:
@@ -932,7 +573,7 @@ namespace simple_notepad
                 }
                 if (clicked)
                 {
-                    ShowWindow(hwnd_, zoomed ? SW_RESTORE : SW_MAXIMIZE);
+                    toggle_maximize();
                 }
                 break;
             default:
@@ -945,22 +586,6 @@ namespace simple_notepad
                 break;
             }
         }
-    }
-
-    LRESULT app::hit_test(LPARAM lparam) const
-    {
-        POINT p{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        ScreenToClient(hwnd_, &p);
-        // the caption strip is gone, so the top resize edge lives inside the client area
-        const UINT dpi = GetDpiForWindow(hwnd_);
-        const int border = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-        if (IsZoomed(hwnd_) == FALSE && p.y < border)
-        {
-            return HTTOP;
-        }
-        const bool popup = ImGui::GetCurrentContext() != nullptr &&
-                           ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
-        return !popup && PtInRect(&caption_, p) != FALSE ? HTCAPTION : HTCLIENT;
     }
 
     void app::draw_find_bar()
@@ -1307,7 +932,7 @@ namespace simple_notepad
         const bool shown = begin_modal("Unsaved changes");
         if (shown)
         {
-            const std::string name = path_.empty() ? "Untitled" : text_file::to_utf8(path_.filename().wstring());
+            const std::string name = path_.empty() ? "Untitled" : path_to_utf8(path_.filename());
             ImGui::Text("Save changes to %s?", name.c_str());
             ImGui::TextDisabled("Your changes will be lost if you don't save them.");
             ImGui::Dummy(ImVec2(0, 6) * dpi_scale_);
@@ -1421,7 +1046,7 @@ namespace simple_notepad
         const bool shown = begin_modal("Changed on disk");
         if (shown)
         {
-            const std::string name = text_file::to_utf8(path_.filename().wstring());
+            const std::string name = path_to_utf8(path_.filename());
             ImGui::Text("%s was changed by another program.", name.c_str());
             ImGui::TextDisabled(dirty() ? "Reloading it discards your unsaved changes."
                                         : "Reload it to see the changes.");
@@ -1506,7 +1131,7 @@ namespace simple_notepad
             format_changed_ = false;
             break;
         case action::open_file:
-            if (const auto chosen = file_dialog(hwnd_, false, path_.wstring()))
+            if (const auto chosen = file_dialog(false, path_))
             {
                 open(*chosen);
             }
@@ -1537,19 +1162,15 @@ namespace simple_notepad
         }
         if (const auto size = std::filesystem::file_size(path, ec); !ec && size > MAX_FILE_BYTES)
         {
-            const auto wide_size = [](std::uintmax_t bytes) {
-                const std::string label = size_label(bytes); // ascii, so widening byte by byte is exact
-                return std::wstring(label.begin(), label.end());
-            };
-            const std::wstring message =
-                std::format(L"\"{}\" is too large ({}).\nThe limit is {}.", path.filename().wstring(), wide_size(size),
-                            wide_size(MAX_FILE_BYTES));
-            MessageBoxW(hwnd_, message.c_str(), L"Simple Notepad", MB_ICONWARNING);
+            message_box("Simple Notepad",
+                        std::format("\"{}\" is too large ({}).\nThe limit is {}.", path_to_utf8(path.filename()),
+                                    size_label(size), size_label(MAX_FILE_BYTES)),
+                        false);
             return;
         }
         // read and highlighted on a worker so the window stays live; the shown text can't change until it lands
         const syntax::language* language = settings_.highlight ? syntax::find(path) : nullptr;
-        opening_ = run_detached(hwnd_, [path, language] {
+        opening_ = run_detached(waker(), [path, language] {
             text_file file = text_file::load(path);
             std::vector<syntax::span> spans = editor::scan(language, file.text);
             return opened{.path = path, .file = std::move(file), .language = language, .spans = std::move(spans)};
@@ -1566,8 +1187,7 @@ namespace simple_notepad
         }
         catch (const std::exception& e)
         {
-            const std::wstring message(e.what(), e.what() + std::strlen(e.what()));
-            MessageBoxW(hwnd_, message.c_str(), L"Save failed", MB_ICONERROR);
+            message_box("Save failed", e.what(), true);
             return;
         }
         saved_state_ = job.state;
@@ -1601,7 +1221,7 @@ namespace simple_notepad
         }
         if (save_as || path_.empty())
         {
-            const auto chosen = file_dialog(hwnd_, true, path_.empty() ? L"Untitled.txt" : path_.wstring());
+            const auto chosen = file_dialog(true, path_.empty() ? std::filesystem::path("Untitled.txt") : path_);
             if (!chosen)
             {
                 return;
@@ -1624,7 +1244,7 @@ namespace simple_notepad
         copy.reserve(head.size() + tail.size());
         copy.append(head).append(tail);
         job.result =
-            run_detached(hwnd_, [path = path_, copy = std::move(copy), encoding = doc_.encoding, crlf = doc_.crlf] {
+            run_detached(waker(), [path = path_, copy = std::move(copy), encoding = doc_.encoding, crlf = doc_.crlf] {
                 return text_file::save(path, {copy, {}}, encoding, crlf);
             });
         saving_ = std::move(job);
@@ -1913,24 +1533,16 @@ namespace simple_notepad
 
     void app::update_title()
     {
-        const std::wstring name = path_.empty() ? L"Untitled" : path_.filename().wstring();
-        std::wstring title = std::format(L"{}{} - Simple Notepad", dirty() ? L"*" : L"", name);
-        if (title != shown_title_)
+        const std::string name = path_.empty() ? "Untitled" : path_to_utf8(path_.filename());
+        std::string title = std::format("{}{} - Simple Notepad", dirty() ? "*" : "", name);
+        if (title != title_utf8_)
         {
-            SetWindowTextW(hwnd_, title.c_str());
-            title_utf8_ = text_file::to_utf8(title);
-            shown_title_ = std::move(title);
+            set_window_title(title);
+            title_utf8_ = std::move(title);
         }
     }
 
     // ---------------------------------------------------------------- persistence
-
-    std::filesystem::path app::settings_path()
-    {
-        std::wstring appdata(MAX_PATH, L'\0');
-        appdata.resize(GetEnvironmentVariableW(L"APPDATA", appdata.data(), MAX_PATH));
-        return appdata.empty() ? std::filesystem::path() : std::filesystem::path(appdata) / L"simple_notepad.ini";
-    }
 
     void app::load_settings()
     {
@@ -1949,24 +1561,4 @@ namespace simple_notepad
         file.save(settings_path());
     }
 
-    std::optional<std::filesystem::path> app::file_dialog(HWND owner, bool save, const std::wstring& initial)
-    {
-        std::wstring buffer = initial;
-        buffer.resize(32768, L'\0');
-        OPENFILENAMEW ofn{.lStructSize = sizeof(OPENFILENAMEW)};
-        ofn.hwndOwner = owner;
-        ofn.lpstrFilter = L"Text Documents (*.txt)\0*.txt\0All Files (*.*)\0*.*\0";
-        ofn.nFilterIndex = 2;
-        ofn.lpstrFile = buffer.data();
-        ofn.nMaxFile = static_cast<DWORD>(buffer.size());
-        ofn.lpstrDefExt = L"txt";
-        ofn.Flags =
-            OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
-        const BOOL ok = save ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
-        if (!ok)
-        {
-            return std::nullopt;
-        }
-        return std::filesystem::path(buffer.c_str());
-    }
 } // namespace simple_notepad

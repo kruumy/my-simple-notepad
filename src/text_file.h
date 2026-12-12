@@ -45,4 +45,14 @@ namespace simple_notepad
         [[nodiscard]] static const char* encoding_name(text_encoding encoding);
         [[nodiscard]] static std::string to_utf8(std::wstring_view wide);
     };
+
+    // a path as utf-8 text, for display and for apis that take utf-8 paths
+    [[nodiscard]] inline std::string path_to_utf8(const std::filesystem::path& path)
+    {
+#ifdef _WIN32
+        return text_file::to_utf8(path.native()); // lenient: u8string throws on a name with a lone surrogate
+#else
+        return path.native(); // the raw bytes, which are utf-8 on any modern system
+#endif
+    }
 } // namespace simple_notepad

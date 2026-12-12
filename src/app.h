@@ -2,24 +2,32 @@
 
 #include "editor.h"
 #include "text_file.h"
+#ifdef _WIN32
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_3.h>
+#include <wrl/client.h>
+#endif
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <optional>
 #include <string>
 #include <vector>
-#include <wrl/client.h>
 
 struct ImFont;
+#ifndef _WIN32
+struct SDL_Window;
+struct SDL_GPUDevice;
+union SDL_Event;
+#endif
 
 namespace simple_notepad
 {
     class app
     {
       public:
-        int run(const std::wstring& open_path);
+        int run(const std::filesystem::path& open_path);
 
       private:
         enum class action : std::uint8_t
@@ -52,6 +60,27 @@ namespace simple_notepad
             bool repeated = false; // a big file saved again soon after the last save
         };
 
+        // an area of the window in imgui's coordinates
+        struct rect
+        {
+            float min_x = 0.0f;
+            float min_y = 0.0f;
+            float max_x = 0.0f;
+            float max_y = 0.0f;
+
+            [[nodiscard]] bool contains(float x, float y) const
+            {
+                return x >= min_x && x < max_x && y >= min_y && y < max_y;
+            }
+        };
+
+        // a font file and the face to use from it
+        struct font_source
+        {
+            std::filesystem::path path;
+            int index = 0;
+        };
+
         struct settings
         {
             bool wrap = true;
@@ -61,13 +90,18 @@ namespace simple_notepad
         };
 
         // window and device
+#ifdef _WIN32
         HWND hwnd_ = nullptr;
         Microsoft::WRL::ComPtr<ID3D11Device> device_;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
         Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain_;
         HANDLE frame_ready_ = nullptr; // signalled when the gpu can take another frame
-        std::vector<char> presented_;  // draw data of the frame on screen, to skip identical frames
         Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_;
+#else
+        SDL_Window* window_ = nullptr;
+        SDL_GPUDevice* gpu_ = nullptr; // vulkan on linux, metal on macos
+#endif
+        std::vector<char> presented_; // draw data of the frame on screen, to skip identical frames
         bool running_ = true;
         bool focused_ = true;
         bool in_frame_ = false;
@@ -87,10 +121,9 @@ namespace simple_notepad
         bool save_warning_ = false;     // shows the repeated big save popup
         bool save_warned_ = false;
         bool reload_prompt_ = false; // another program changed the file
-        std::wstring shown_title_;
         std::string title_utf8_;
-        RECT caption_{}; // client-space strip of the menu bar that drags the window
-        RECT title_{};   // client-space bounds of the title text, right-click copies the path
+        rect caption_; // strip of the menu bar that drags the window
+        rect title_;   // bounds of the title text, right-click copies the path
         bool title_menu_ = false;
 
         // view
@@ -119,15 +152,38 @@ namespace simple_notepad
         std::string toast_;
         double toast_time_ = -10.0;
         action pending_ = action::none;
-        std::wstring dropped_path_;
+        std::filesystem::path dropped_path_;
         double modal_time_ = 0.0;
 
+        // platform layer: app_win32.cpp on windows, app_sdl.cpp elsewhere
+#ifdef _WIN32
         static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
         LRESULT handle_message(UINT msg, WPARAM wparam, LPARAM lparam);
-
+        [[nodiscard]] LRESULT hit_test(LPARAM lparam) const;
         bool create_device();
         void create_target();
         void resize(UINT width, UINT height);
+#else
+        friend struct sdl_callbacks;
+        void handle_event(const SDL_Event& event);
+        [[nodiscard]] int hit_test(float x, float y) const; // an SDL_HitTestResult
+        [[nodiscard]] float ui_scale() const;
+#endif
+        void load_fonts();
+        void new_backend_frame();
+        void present();
+        void wait_for_vblank();
+        [[nodiscard]] std::function<void()> waker() const; // wakes the event loop from any thread
+        [[nodiscard]] bool custom_frame() const;           // the menu bar doubles as the title bar
+        [[nodiscard]] bool is_maximized() const;
+        void minimize_window();
+        void toggle_maximize();
+        void set_window_title(const std::string& title);
+        void message_box(const std::string& title, const std::string& text, bool error);
+        std::optional<std::filesystem::path> file_dialog(bool save, const std::filesystem::path& initial);
+        static std::filesystem::path settings_path();
+
+        void add_fonts(const font_source& ui, const font_source& mono);
         void set_dpi(float scale);
         void frame();
         [[nodiscard]] bool animating() const;
@@ -137,7 +193,6 @@ namespace simple_notepad
 
         void draw_menu();
         void draw_caption();
-        [[nodiscard]] LRESULT hit_test(LPARAM lparam) const;
         void draw_find_bar();
         void draw_editor();
         void draw_status_bar();
@@ -171,9 +226,7 @@ namespace simple_notepad
         void update_title();
         void set_path(std::filesystem::path path); // also picks the highlighting language
 
-        static std::filesystem::path settings_path();
         void load_settings();
         void save_settings() const;
-        static std::optional<std::filesystem::path> file_dialog(HWND owner, bool save, const std::wstring& initial);
     };
 } // namespace simple_notepad

@@ -3,8 +3,8 @@
 #include <array>
 #include <cctype>
 #include <cstring>
-#include <cwctype>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace simple_notepad
@@ -33,25 +33,25 @@ namespace simple_notepad
     constexpr syntax::language CSV{.code = false, .csv = true};
 
     // lowercase extensions, or whole names for files that have none
-    constexpr auto LANGUAGES = std::to_array<std::pair<std::wstring_view, const syntax::language*>>({
-        {L".c", &C_LIKE},      {L".h", &C_LIKE},          {L".cpp", &C_LIKE},     {L".hpp", &C_LIKE},
-        {L".cc", &C_LIKE},     {L".cxx", &C_LIKE},        {L".hxx", &C_LIKE},     {L".inl", &C_LIKE},
-        {L".cs", &C_LIKE},     {L".java", &C_LIKE},       {L".kt", &C_LIKE},      {L".kts", &C_LIKE},
-        {L".scala", &C_LIKE},  {L".js", &C_LIKE},         {L".mjs", &C_LIKE},     {L".cjs", &C_LIKE},
-        {L".jsx", &C_LIKE},    {L".ts", &C_LIKE},         {L".tsx", &C_LIKE},     {L".go", &C_LIKE},
-        {L".rs", &C_LIKE},     {L".swift", &C_LIKE},      {L".dart", &C_LIKE},    {L".php", &C_LIKE},
-        {L".zig", &C_LIKE},    {L".glsl", &C_LIKE},       {L".hlsl", &C_LIKE},    {L".css", &C_LIKE},
-        {L".scss", &C_LIKE},   {L".less", &C_LIKE},       {L".json", &C_LIKE},    {L".csv", &CSV},
-        {L".jsonc", &C_LIKE},  {L".py", &PYTHON},         {L".pyw", &PYTHON},     {L".sh", &HASH},
-        {L".bash", &HASH},     {L".zsh", &HASH},          {L".rb", &HASH},        {L".pl", &HASH},
-        {L".r", &HASH},        {L".yaml", &HASH},         {L".yml", &HASH},       {L".toml", &HASH},
-        {L".cmake", &HASH},    {L".conf", &HASH},         {L".gitignore", &HASH}, {L"cmakelists.txt", &HASH},
-        {L"makefile", &HASH},  {L"dockerfile", &HASH},    {L".ps1", &POWERSHELL}, {L".psm1", &POWERSHELL},
-        {L".lua", &LUA},       {L".sql", &SQL},           {L".ini", &INI},        {L".cfg", &INI},
-        {L".reg", &INI},       {L".bat", &BATCH},         {L".cmd", &BATCH},      {L".html", &MARKUP},
-        {L".htm", &MARKUP},    {L".xml", &MARKUP},        {L".svg", &MARKUP},     {L".xaml", &MARKUP},
-        {L".csproj", &MARKUP}, {L".vcxproj", &MARKUP},    {L".props", &MARKUP},   {L".targets", &MARKUP},
-        {L".md", &MARKDOWN},   {L".markdown", &MARKDOWN},
+    constexpr auto LANGUAGES = std::to_array<std::pair<std::string_view, const syntax::language*>>({
+        {".c", &C_LIKE},      {".h", &C_LIKE},          {".cpp", &C_LIKE},     {".hpp", &C_LIKE},
+        {".cc", &C_LIKE},     {".cxx", &C_LIKE},        {".hxx", &C_LIKE},     {".inl", &C_LIKE},
+        {".cs", &C_LIKE},     {".java", &C_LIKE},       {".kt", &C_LIKE},      {".kts", &C_LIKE},
+        {".scala", &C_LIKE},  {".js", &C_LIKE},         {".mjs", &C_LIKE},     {".cjs", &C_LIKE},
+        {".jsx", &C_LIKE},    {".ts", &C_LIKE},         {".tsx", &C_LIKE},     {".go", &C_LIKE},
+        {".rs", &C_LIKE},     {".swift", &C_LIKE},      {".dart", &C_LIKE},    {".php", &C_LIKE},
+        {".zig", &C_LIKE},    {".glsl", &C_LIKE},       {".hlsl", &C_LIKE},    {".css", &C_LIKE},
+        {".scss", &C_LIKE},   {".less", &C_LIKE},       {".json", &C_LIKE},    {".csv", &CSV},
+        {".jsonc", &C_LIKE},  {".py", &PYTHON},         {".pyw", &PYTHON},     {".sh", &HASH},
+        {".bash", &HASH},     {".zsh", &HASH},          {".rb", &HASH},        {".pl", &HASH},
+        {".r", &HASH},        {".yaml", &HASH},         {".yml", &HASH},       {".toml", &HASH},
+        {".cmake", &HASH},    {".conf", &HASH},         {".gitignore", &HASH}, {"cmakelists.txt", &HASH},
+        {"makefile", &HASH},  {"dockerfile", &HASH},    {".ps1", &POWERSHELL}, {".psm1", &POWERSHELL},
+        {".lua", &LUA},       {".sql", &SQL},           {".ini", &INI},        {".cfg", &INI},
+        {".reg", &INI},       {".bat", &BATCH},         {".cmd", &BATCH},      {".html", &MARKUP},
+        {".htm", &MARKUP},    {".xml", &MARKUP},        {".svg", &MARKUP},     {".xaml", &MARKUP},
+        {".csproj", &MARKUP}, {".vcxproj", &MARKUP},    {".props", &MARKUP},   {".targets", &MARKUP},
+        {".md", &MARKDOWN},   {".markdown", &MARKDOWN},
     });
 
     // the common keywords of the c family, python, rust, go, js, lua and shell; sorted for binary search
@@ -75,12 +75,22 @@ namespace simple_notepad
 
     const syntax::language* syntax::find(const std::filesystem::path& filename)
     {
-        const auto lower = [](std::wstring s) {
-            std::ranges::transform(s, s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
-            return s;
+        // every name in the table is ascii, so anything else just becomes a byte that matches nothing. never through
+        // a unicode conversion, which throws on names that aren't valid unicode (raw bytes on linux, lone surrogates
+        // on windows)
+        const auto lower_ascii = [](const std::filesystem::path& part) {
+            const auto& native = part.native();
+            std::string out(native.size(), '\0');
+            std::ranges::transform(native, out.begin(), [](auto c) {
+                const auto u = static_cast<std::make_unsigned_t<decltype(c)>>(c);
+                return u >= 'A' && u <= 'Z' ? static_cast<char>(u - 'A' + 'a')
+                       : u < 0x80           ? static_cast<char>(u)
+                                            : '\x80';
+            });
+            return out;
         };
-        const std::wstring name = lower(filename.filename().wstring());
-        const std::wstring ext = lower(filename.extension().wstring());
+        const std::string name = lower_ascii(filename.filename());
+        const std::string ext = lower_ascii(filename.extension());
         const auto it = std::ranges::find_if(
             LANGUAGES, [&](const auto& entry) { return entry.first == name || (!ext.empty() && entry.first == ext); });
         return it == LANGUAGES.end() ? nullptr : it->second;
