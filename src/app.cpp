@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <ctime>
 #include <format>
 #include <functional>
 #include <future>
@@ -336,8 +337,17 @@ namespace simple_notepad
         }
         if (ImGui::Shortcut(ImGuiKey_F5, global) && editor_.focused() && !still_opening())
         {
-            const auto now = std::chrono::current_zone()->to_local(std::chrono::system_clock::now());
-            editor_.insert(std::format("{:%H:%M %d/%m/%Y}", std::chrono::floor<std::chrono::seconds>(now)));
+            // through the c library, as libc++ (macos) has no std::chrono::current_zone
+            const std::time_t now = std::time(nullptr);
+            std::tm local{};
+#ifdef _WIN32
+            localtime_s(&local, &now);
+#else
+            localtime_r(&now, &local);
+#endif
+            std::array<char, 32> stamp{};
+            const size_t length = std::strftime(stamp.data(), stamp.size(), "%H:%M %d/%m/%Y", &local);
+            editor_.insert(std::string_view(stamp.data(), length));
         }
         if (find_open_ && editor_.focused() && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
         {

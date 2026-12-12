@@ -68,14 +68,18 @@ namespace simple_notepad
             return items_.data() + (gap_ >= to ? 0 : gap_end_ - gap_);
         }
 
-        [[nodiscard]] std::basic_string_view<value_type> view(size_t from, size_t to)
+        // text reads as a string_view; anything else as a span, as basic_string_view is only for character types
+        using view_type =
+            std::conditional_t<std::is_same_v<value_type, char>, std::string_view, std::span<const value_type>>;
+
+        [[nodiscard]] view_type view(size_t from, size_t to)
             requires std::is_same_v<Delta, std::monostate>
         {
             return {contiguous(from, to) + from, to - from};
         }
 
         // the elements before and after the hole, in order, without moving anything
-        [[nodiscard]] std::array<std::basic_string_view<value_type>, 2> runs() const
+        [[nodiscard]] std::array<view_type, 2> runs() const
             requires std::is_same_v<Delta, std::monostate>
         {
             return {{{items_.data(), gap_}, {items_.data() + gap_end_, items_.size() - gap_end_}}};
